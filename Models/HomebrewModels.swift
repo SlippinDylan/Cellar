@@ -173,10 +173,14 @@ struct HomebrewResidualPath: Identifiable, Sendable {
 
 struct HomebrewCleanupPlan: Identifiable, Sendable {
     let id: UUID
-    let items: [CleanupTargetItem]
+    let entries: [CaskRemovalEntry]
     let generatedAt: Date
 
-    var canExecute: Bool { !items.isEmpty }
+    var items: [CleanupTargetItem] {
+        entries.map { CleanupTargetItem(path: $0.path, estimatedBytes: $0.estimatedBytes) }
+    }
+
+    var canExecute: Bool { !entries.isEmpty }
     var totalEstimatedBytes: Int64? {
         let sizes = items.compactMap(\.estimatedBytes)
         guard !sizes.isEmpty else { return nil }

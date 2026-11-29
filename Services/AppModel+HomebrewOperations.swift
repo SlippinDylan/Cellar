@@ -134,10 +134,9 @@ extension AppModel {
             ))
             if let managers {
                 let refresh = Task { try await service.loadHomebrew(snapshot: managers) }
-                if let refreshed = try? await refresh.value {
-                    applyHomebrewReadResult(.success(refreshed), includingOutdated: true)
-                    refreshedAt = Date()
-                }
+                let observation = await refresh.result
+                applyHomebrewReadResult(observation, includingOutdated: true)
+                if case .success = observation { refreshedAt = Date() }
             }
             return result
         } catch {

@@ -40,22 +40,33 @@ extension HomebrewClient {
             guard Date().timeIntervalSince(plan.generatedAt) <= 300 else {
                 throw HomebrewClientError.stateChanged
             }
-            try validateExecutable()
-            let output = try await run(["cleanup"], environment: cleanupEnvironment)
-            guard !output.standardOutputWasTruncated, !output.standardErrorWasTruncated else {
-                throw HomebrewClientError.outputTruncated(arguments: output.arguments)
-            }
-            guard output.terminationStatus == 0 else {
-                throw HomebrewClientError.commandFailed(output)
-            }
-            let remaining = plan.items.filter { CaskRemovalFileSystem.exists($0.path) }.count
-            return HomebrewCleanupResult(
-                plan: plan,
-                command: output,
-                removedCount: max(0, plan.items.count - remaining),
-                remainingCount: remaining
-            )
+            let (current, dryRun) = try await cleanupCandidates()
+            guard Set(current) == Set(plan.entries) else { throw HomebrewClientError.stateChanged }
+
+            let removed = try Self.removeConfirmedCleanupEntries(plan.entries)
+            return HomebrewCleanupResult(plan: plan, command: dryRun,
+                removedCount: removed, remainingCount: plan.entries.count - removed)
         }
+    }
+
+    static func removeConfirmedCleanupEntries(_ entries: [CaskRemovalEntry],
+                                              shouldContinue: () throws -> Void = {}) throws -> Int {
+        var removed = 0
+        for entry in entries {
+            do {
+                try CaskRemovalFileSystem.remove(entry, shouldContinue: shouldContinue)
+                removed += 1
+            } catch is CancellationError {
+                throw CancellationError()
+            } catch {
+                if removed > 0 { continue }
+                if let error = error as? POSIXError, [.ENOENT, .ENOTDIR, .ELOOP].contains(error.code) {
+                    throw HomebrewClientError.stateChanged
+                }
+                throw error
+            }
+        }
+        return removed
     }
 
     private func executeConfirmed(_ plan: HomebrewActionPlan, progress: CaskRemovalProgressReporter?,

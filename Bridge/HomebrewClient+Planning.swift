@@ -463,7 +463,14 @@ extension HomebrewClient {
     }
 
     func planCleanup() async throws -> HomebrewCleanupPlan {
+        let (entries, _) = try await cleanupCandidates()
+        return HomebrewCleanupPlan(id: UUID(), entries: entries, generatedAt: Date())
+    }
+
+    func cleanupCandidates() async throws -> ([CaskRemovalEntry], HomebrewCommandOutput) {
         try validateExecutable()
+        let cache = try requiredLine(try await checkedRun(["--cache"]), label: "cache")
+        guard CaskRemovalFileSystem.isNormalized(cache) else { throw HomebrewClientError.scanIncomplete }
         let output = try await run(["cleanup", "-n"], environment: cleanupEnvironment)
         guard !output.standardOutputWasTruncated, !output.standardErrorWasTruncated else {
             throw HomebrewClientError.outputTruncated(arguments: output.arguments)
@@ -472,8 +479,43 @@ extension HomebrewClient {
             throw HomebrewClientError.commandFailed(output)
         }
         let paths = Self.parseCleanupDryRunPaths(output.standardOutput)
-        let items = CleanupDiskUsage.measure(paths: paths)
-        return HomebrewCleanupPlan(id: UUID(), items: items, generatedAt: Date())
+        var entries: [CaskRemovalEntry] = []
+        let budget = CaskRemovalScanBudget()
+        let physicalCache = CaskRemovalFileSystem.physicalURL(URL(filePath: cache))
+        let cacheVolume: CaskRemovalVolume
+        do {
+            let identity = try CaskRemovalFileSystem.localVolumeIdentity(physicalCache.path)
+            cacheVolume = CaskRemovalVolume(url: physicalCache, identity: identity, isLocal: true)
+        } catch let error as POSIXError {
+            if error.code == .ENOENT { return ([], output) }
+            throw HomebrewClientError.scanIncomplete
+        }
+        var seen = Set<String>()
+        for candidate in paths where CaskRemovalFileSystem.isNormalized(candidate) {
+            let url = URL(filePath: candidate, directoryHint: .notDirectory)
+            // Resolve ancestors only. A cache symlink is itself the confirmed leaf.
+            let parent = CaskRemovalFileSystem.physicalURL(url.deletingLastPathComponent())
+            let path = parent.appending(component: url.lastPathComponent, directoryHint: .notDirectory).path
+            guard path.hasPrefix(physicalCache.path + "/"), seen.insert(path).inserted else { continue }
+            do {
+                let fingerprint = try CaskRemovalFileSystem.fingerprint(path)
+                try CaskRemovalFileSystem.walk(path, budget: budget, volume: cacheVolume) { node, _ in
+                    // A confirmed directory would authorize deleting children added after preview.
+                    if node.isRegularFile || node.isSymbolicLink {
+                        entries.append(CaskRemovalEntry(path: path, category: .homebrewCache,
+                            estimatedBytes: node.isRegularFile ? node.bytes : nil,
+                            disposition: .remove, fingerprint: fingerprint))
+                    }
+                    return false
+                }
+            } catch let error as POSIXError {
+                switch error.code {
+                case .ENOENT, .ENOTDIR, .ELOOP: throw HomebrewClientError.stateChanged
+                default: throw HomebrewClientError.scanIncomplete
+                }
+            }
+        }
+        return (entries, output)
     }
 
     static func parseCleanupDryRunPaths(_ output: String) -> [String] {

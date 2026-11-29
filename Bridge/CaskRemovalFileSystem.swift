@@ -163,10 +163,12 @@ enum CaskRemovalFileSystem {
         guard fstatat(parent, name, &value, AT_SYMLINK_NOFOLLOW) == 0, fstat(parent, &parentValue) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
         }
-        if let volume {
+        if let volume, path == volume.url.path, (value.st_mode & S_IFMT) == S_IFDIR {
+            // A mounted volume root can have a parent on another filesystem.
             guard try localVolumeIdentity(path) == volume.identity else { throw POSIXError(.EXDEV) }
         } else {
             guard value.st_dev == parentValue.st_dev else { throw POSIXError(.EXDEV) }
+            if let volume, CaskRemovalVolume.Identity(parentVolume) != volume.identity { throw POSIXError(.EXDEV) }
         }
         try walk(parent: parent, name: name, path: path, device: value.st_dev, depth: 0, budget: budget, visit: visit)
     }
@@ -280,7 +282,7 @@ enum CaskRemovalFileSystem {
         } catch { close(descriptor); throw error }
     }
 
-    private static func identity(parent: Int32, name: String) throws -> String {
+    private static func identity(parent: Int32, name: String, includeChangeTime: Bool = true) throws -> String {
         var value = stat()
         var parentValue = stat()
         guard fstatat(parent, name, &value, AT_SYMLINK_NOFOLLOW) == 0 else {
@@ -289,7 +291,17 @@ enum CaskRemovalFileSystem {
         guard fstat(parent, &parentValue) == 0, value.st_dev == parentValue.st_dev else { throw POSIXError(.EXDEV) }
         let node = "\(value.st_dev):\(value.st_ino):\(value.st_mode):\(value.st_birthtimespec.tv_sec):\(value.st_birthtimespec.tv_nsec)"
         if (value.st_mode & S_IFMT) == S_IFDIR { return node }
-        return node + ":\(value.st_size):\(value.st_mtimespec.tv_sec):\(value.st_mtimespec.tv_nsec):\(value.st_ctimespec.tv_sec):\(value.st_ctimespec.tv_nsec)"
+        let file = node + ":\(value.st_size):\(value.st_mtimespec.tv_sec):\(value.st_mtimespec.tv_nsec)"
+        if !includeChangeTime { return file }
+        return file + ":\(value.st_ctimespec.tv_sec):\(value.st_ctimespec.tv_nsec)"
+    }
+
+    private static func stagedLeafMatches(parent: Int32, staged: String, expected: String) throws -> Bool {
+        let parts = expected.split(separator: ":", omittingEmptySubsequences: false)
+        guard parts.count == 10 else { return try identity(parent: parent, name: staged) == expected }
+        // Renaming the entry to a staging name updates st_ctimespec on APFS, so compare
+        // all other identity, size, and mtime fields after staging.
+        return try identity(parent: parent, name: staged, includeChangeTime: false) == parts.dropLast(2).joined(separator: ":")
     }
 
     private static func remove(parent: Int32, name: String, expected: String, depth: Int,
@@ -325,11 +337,31 @@ enum CaskRemovalFileSystem {
                 try remove(parent: descriptor, name: child, expected: identity(parent: descriptor, name: child),
                            depth: depth + 1, shouldContinue: shouldContinue)
             }
+            try shouldContinue()
+            guard try identity(parent: parent, name: name) == expected else { throw HomebrewClientError.stateChanged }
+            guard unlinkat(parent, name, AT_REMOVEDIR) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            return
         }
-        guard try identity(parent: parent, name: name) == expected else { throw HomebrewClientError.stateChanged }
-        try shouldContinue()
-        guard unlinkat(parent, name, (value.st_mode & S_IFMT) == S_IFDIR ? AT_REMOVEDIR : 0) == 0 else {
+
+        let staged = ".cellar-remove-\(UUID().uuidString)"
+        guard renameatx_np(parent, name, parent, staged, UInt32(RENAME_EXCL)) == 0 else {
             throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        do {
+            try shouldContinue()
+            guard try stagedLeafMatches(parent: parent, staged: staged, expected: expected) else {
+                throw HomebrewClientError.stateChanged
+            }
+            guard unlinkat(parent, staged, 0) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } catch {
+            guard renameatx_np(parent, staged, parent, name, UInt32(RENAME_EXCL)) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            throw error
         }
     }
 

@@ -76,9 +76,26 @@ final class AppShellTests: XCTestCase {
         let commands = try String(contentsOf: root.appending(path: "Features/AppCommands.swift"), encoding: .utf8)
         XCTAssertFalse(scene.contains("Settings {"))
         XCTAssertTrue(commands.contains("CommandGroup(replacing: .appSettings)"))
-        XCTAssertTrue(commands.contains("model.showDestination(.settings)"))
+        XCTAssertTrue(commands.contains("model.showMenuDestination(.settings)"))
         XCTAssertTrue(commands.contains(".keyboardShortcut(\",\", modifiers: .command)"))
         XCTAssertFalse(commands.contains("openSettings"))
+    }
+
+    func testMenuNavigationLeavesAboutOnlyWhenOpeningSettings() {
+        let model = AppModel.live()
+        model.selectedSettingsCategory = .about
+
+        model.showMenuDestination(.library) { _, _ in
+            XCTAssertEqual(model.selectedSettingsCategory, .about)
+        }
+        model.showMenuDestination(.settings) { _, _ in
+            XCTAssertEqual(model.selectedDestination, .settings)
+            XCTAssertEqual(model.selectedSettingsCategory, .general)
+        }
+        model.selectedSettingsCategory = .environment
+        model.showMenuDestination(.settings) { _, _ in
+            XCTAssertEqual(model.selectedSettingsCategory, .environment)
+        }
     }
 
     func testAboutCommandTargetsSettingsAboutCategoryInMainWindow() throws {
@@ -282,7 +299,7 @@ final class AppShellTests: XCTestCase {
         XCTAssertTrue(scene.contains("defaultValue:"))
         XCTAssertFalse(feedback.contains("showActivity"))
         XCTAssertFalse(commands.contains("showActivity"))
-        XCTAssertTrue(commands.contains("model.showDestination(destination) { openWindow(id: $0, value: $1) }"))
+        XCTAssertTrue(commands.contains("model.showMenuDestination(destination) { openWindow(id: $0, value: $1) }"))
         XCTAssertFalse(shell.contains("model.showActivity { openWindow(id: $0, value: $1) }"))
         XCTAssertFalse(scene.contains("Settings {"))
         XCTAssertTrue(scene.contains("SidebarCommands()"))

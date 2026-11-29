@@ -29,14 +29,16 @@ struct AppCommands: Commands {
                 .disabled(!updateController.canCheckForUpdates)
         }
         CommandGroup(replacing: .appSettings) {
-            Button("Settings…") { model.showDestination(.settings) { openWindow(id: $0, value: $1) } }
-                .keyboardShortcut(",", modifiers: .command)
-                .disabled(!onboardingState.isCompleted || model.activeModalCount > 0)
+            Button("Settings…") {
+                model.showMenuDestination(.settings) { openWindow(id: $0, value: $1) }
+            }
+            .keyboardShortcut(",", modifiers: .command)
+            .disabled(!onboardingState.isCompleted || model.activeModalCount > 0)
         }
         CommandMenu("Go") {
             ForEach(AppDestination.allCases) { destination in
                 Button {
-                    model.showDestination(destination) { openWindow(id: $0, value: $1) }
+                    model.showMenuDestination(destination) { openWindow(id: $0, value: $1) }
                 } label: { Text(destination.title) }
                     .disabled(!onboardingState.isCompleted || model.activeModalCount > 0)
             }
@@ -56,5 +58,14 @@ struct AppCommands: Commands {
                 .keyboardShortcut("r", modifiers: .command)
                 .disabled(model.isBusy)
         }
+    }
+}
+
+extension AppModel {
+    func showMenuDestination(_ destination: AppDestination, presentMainWindow: (String, MainWindowIdentity) -> Void) {
+        if destination == .settings && selectedSettingsCategory == .about {
+            selectedSettingsCategory = .general
+        }
+        showDestination(destination, presentMainWindow: presentMainWindow)
     }
 }

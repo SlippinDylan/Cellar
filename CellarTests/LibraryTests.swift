@@ -404,6 +404,61 @@ final class LibraryTests: XCTestCase {
         XCTAssertThrowsError(try ActivitySummarySanitizer.sanitize(invalid))
     }
 
+    func testLibraryConfirmationSheetsTrackTheirPresentationLifetime() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        for (path, sheet) in [
+            ("Features/Library/LibraryView.swift", "UpdatesConfirmationSheet("),
+            ("Features/AppRootView.swift", "LibraryUninstallConfirmation(")
+        ] {
+            let source = try String(contentsOf: root.appending(path: path), encoding: .utf8)
+            let start = try XCTUnwrap(source.range(of: sheet)).lowerBound
+            let modifiers = source[start...].split(separator: "\n").dropFirst().prefix(2)
+                .map { $0.trimmingCharacters(in: .whitespaces) }
+            XCTAssertEqual(modifiers, [".onAppear { model.beginModalPresentation() }",
+                                       ".onDisappear { model.endModalPresentation() }"], sheet)
+        }
+    }
+
+    func testLibraryObservesTheWindowOwnedQueueAcrossPageChanges() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let window = try String(contentsOf: root.appending(path: "Features/AppRootView.swift"), encoding: .utf8)
+        let library = try String(contentsOf: root.appending(path: "Features/Library/LibraryView.swift"), encoding: .utf8)
+        XCTAssertTrue(window.contains("@StateObject private var libraryUpdates: PackageUpdatesModel"))
+        XCTAssertTrue(window.contains("LibraryView(model: model, uninstall: uninstall, updates: libraryUpdates"))
+        XCTAssertTrue(library.contains("@ObservedObject private var updates: PackageUpdatesModel"))
+        XCTAssertFalse(library.contains("cancelPendingQueue()"))
+        XCTAssertFalse(window.contains("libraryUpdates.cancelPendingQueue()"))
+    }
+
+    func testProviderSummariesReportFailuresWithCachedSnapshots() {
+        let model = fixtureModel(FakeBatchProvider())
+        let unavailable = String(localized: "Unavailable")
+        func readHomebrew(sectionErrors: [HomebrewSnapshot.Section: String]) {
+            let snapshot = HomebrewSnapshot(executablePath: "/fixture/brew", version: "Homebrew 5",
+                configuration: .init(prefix: "", repository: "", cache: "", cellar: "", values: [:]),
+                packages: [], outdatedPackages: [], taps: [], sectionErrors: sectionErrors,
+                controlledPath: "", commandLineToolsAvailable: true)
+            model.applyHomebrewReadResult(.success(.init(executablePath: snapshot.executablePath, version: snapshot.version,
+                                                         managerAvailable: true, snapshot: snapshot)))
+        }
+
+        readHomebrew(sectionErrors: [.taps: "fixture failure"])
+        XCTAssertEqual(ProviderStatusSummary.homebrew(model: model, dashboard: model.homeDashboard), ["5", unavailable])
+        readHomebrew(sectionErrors: [:])
+        XCTAssertEqual(ProviderStatusSummary.homebrew(model: model, dashboard: model.homeDashboard),
+                       ["5", String(localized: "\(0) Taps")])
+        model.applyShellReadResult(.success(.init(zshVersion: "5.9", ohMyZshPath: "", ohMyZshInstalled: true,
+            zshrcPath: "", zshrcExists: true, currentTheme: "fixture", activePlugins: [], installedCustomPlugins: [],
+            availableThemes: [], defaultPluginNames: [], runtimeDirectory: "", managerAvailable: true)))
+        model.applyHomebrewReadResult(.failure(BatchOperationError.invalidPlan))
+        model.applyNodeReadResult(.failure(BatchOperationError.invalidPlan))
+        model.applyShellReadResult(.failure(BatchOperationError.invalidPlan))
+
+        XCTAssertEqual(ProviderStatusSummary.homebrew(model: model, dashboard: model.homeDashboard), ["5", unavailable])
+        XCTAssertTrue(ProviderStatusSummary.node(model: model).contains(unavailable))
+        XCTAssertEqual(ProviderStatusSummary.terminal(model: model), [unavailable])
+    }
+
     func testLibraryHasNativeSearchAndNoBulkUninstallControls() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let view = try String(contentsOf: root.appending(path: "Features/Library/LibraryView.swift"), encoding: .utf8)

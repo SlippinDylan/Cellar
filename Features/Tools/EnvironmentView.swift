@@ -56,21 +56,23 @@ struct ProviderSectionBlock<Cards: View>: View {
 @MainActor
 enum ProviderStatusSummary {
     static func homebrew(model: AppModel, dashboard: HomeDashboardModel) -> [String] {
+        let version = model.homebrew?.version.map(HomeVersion.normalized)
+        if model.homebrewRefreshFailed {
+            return [version, String(localized: "Unavailable")].compactMap { $0 }
+        }
         if model.homebrew?.isInstalled == true {
             var items: [String] = []
-            if let version = model.homebrew?.version {
-                items.append(HomeVersion.normalized(version))
+            if let version {
+                items.append(version)
             }
             if let snapshot = model.homebrew?.snapshot {
-                items.append(String(localized: "\(snapshot.taps.count) Taps"))
+                items.append(snapshot.sectionErrors[.taps] == nil
+                    ? String(localized: "\(snapshot.taps.count) Taps") : String(localized: "Unavailable"))
             }
             return items
         }
         if dashboard.installerHandoffPending {
             return [String(localized: "Installer Opened")]
-        }
-        if model.homebrewRefreshFailed {
-            return [String(localized: "Unavailable")]
         }
         if model.refreshedAt == nil {
             return [String(localized: "Not Checked")]
@@ -82,7 +84,7 @@ enum ProviderStatusSummary {
     }
 
     static func node(model: AppModel) -> [String] {
-        if let node = model.node {
+        if !model.nodeRefreshFailed, let node = model.node {
             var items = [
                 HomeVersion.normalized(node.summary.nodeVersion),
                 "npm \(HomeVersion.normalized(node.summary.npmVersion))"
@@ -108,10 +110,10 @@ enum ProviderStatusSummary {
     }
 
     static func terminal(model: AppModel) -> [String] {
+        if model.shellRefreshFailed {
+            return [String(localized: "Unavailable")]
+        }
         guard let shell = model.shell else {
-            if model.shellRefreshFailed {
-                return [String(localized: "Unavailable")]
-            }
             if model.refreshedAt == nil {
                 return [String(localized: "Not Checked")]
             }
@@ -287,7 +289,10 @@ struct EnvironmentView: View {
         }
 
         if model.homebrew?.isInstalled == true {
-            let tapDetail = model.homebrew?.snapshot.map { String(localized: "\($0.taps.count) Taps") }
+            let tapDetail: String? = model.homebrew?.snapshot.flatMap { snapshot in
+                !model.homebrewRefreshFailed && snapshot.sectionErrors[.taps] == nil
+                    ? String(localized: "\(snapshot.taps.count) Taps") : nil
+            }
             MaintenanceActionCard(
                 title: LocalizedStringResource("Homebrew Taps"),
                 description: LocalizedStringResource("Add or remove third-party Homebrew tap repositories and update metadata."),

@@ -3,6 +3,47 @@ import XCTest
 
 @MainActor
 final class ToolsDirectOperationTests: XCTestCase {
+    private func maintenanceSheetsSource() throws -> String {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        return try String(contentsOf: root.appending(path: "Features/Tools/MaintenanceSheets.swift"), encoding: .utf8)
+    }
+
+    func testRunningHomebrewHealthCheckCannotBeDismissedOrCancelled() throws {
+        let source = try maintenanceSheetsSource()
+        let nodeSheet = try XCTUnwrap(source.range(of: "struct NodeMaintenanceSheet"))
+        let health = source[..<nodeSheet.lowerBound]
+        XCTAssertTrue(health.contains(".interactiveDismissDisabled(isChecking)"))
+        XCTAssertFalse(health.contains("role: .cancel"))
+        XCTAssertFalse(health.contains(".cancelAction"))
+        let checking = try XCTUnwrap(health.range(of: #"LocalizedStringResource("Checking")"#))
+        let finished = try XCTUnwrap(health[checking.upperBound...].range(of: "} else {"))
+        XCTAssertTrue(health[checking.upperBound..<finished.lowerBound].contains(".disabled(true)"))
+        let disappear = try XCTUnwrap(health.range(of: ".onDisappear {"))
+        XCTAssertFalse(health[..<disappear.lowerBound].contains("checkTask?.cancel()"))
+        let cleanup = health[disappear.upperBound...].split(whereSeparator: { $0.isWhitespace }).joined(separator: " ")
+        XCTAssertTrue(cleanup.hasPrefix("if !isChecking { checkTask?.cancel() checkTask = nil model.homebrewOperationError = nil }"))
+    }
+
+    func testBothCacheActionsRequireANewSuccessfulVerificationBeforeProceeding() throws {
+        let source = try maintenanceSheetsSource()
+        let start = try XCTUnwrap(source.range(of: "private func start() async"))
+        let end = try XCTUnwrap(source[start.upperBound...].range(of: "private func prepareCleanupPlan"))
+        var body = source[start.upperBound..<end.lowerBound]
+        for step in [
+            "guard action == .verify || action == .npmCache else",
+            "guard !model.isBusy else",
+            "previousOperationID", "result.operation.operationId",
+            "await model.performDirectNodeAction(NodeMaintenanceAction.verify.request)",
+            "guard case .completed(let verifyResult) = model.currentNodeCacheVerification",
+            "verifyResult.operation.operationId != previousOperationID else", "phase = .failed",
+            "guard completedStatus(verifyResult) == .succeeded else", "phase = .failed",
+            "phase = .completed(verifyResult)", "await prepareCleanupPlan(verification: verifyResult)",
+        ] {
+            let match = try XCTUnwrap(body.range(of: step), "Missing or out-of-order verification step: \(step)")
+            body = body[match.upperBound...]
+        }
+    }
+
     func testShellRefreshRetainsLastSnapshotOnFailureAndClearsFailureAfterRecovery() async throws {
         let fixture = try ToolsDirectFixture()
         defer { fixture.remove() }

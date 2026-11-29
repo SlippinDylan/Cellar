@@ -75,13 +75,10 @@ struct HomebrewHealthSheet: View {
             }
             Spacer()
             if isChecking {
-                Button("Cancel", role: .cancel) {
-                    checkTask?.cancel()
-                    checkTask = nil
-                    model.homebrewOperationError = nil
-                    dismiss()
-                }
-                .keyboardShortcut(.cancelAction)
+                Button {} label: { Text(LocalizedStringResource("Checking")) }
+                    .buttonStyle(.glassProminent)
+                    .tint(.blue)
+                    .disabled(true)
             } else {
                 Button("OK") { dismiss() }
                     .buttonStyle(.glassProminent)
@@ -89,6 +86,7 @@ struct HomebrewHealthSheet: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
+        .interactiveDismissDisabled(isChecking)
         .onAppear {
             guard checkTask == nil else { return }
             guard !model.isBusy else {
@@ -116,9 +114,11 @@ struct HomebrewHealthSheet: View {
             }
         }
         .onDisappear {
-            checkTask?.cancel()
-            checkTask = nil
-            model.homebrewOperationError = nil
+            if !isChecking {
+                checkTask?.cancel()
+                checkTask = nil
+                model.homebrewOperationError = nil
+            }
         }
     }
 }
@@ -370,54 +370,49 @@ struct NodeMaintenanceSheet: View {
     }
 
     private func start() async {
-        if action == .verify {
-            phase = .executing
-            await model.performDirectNodeAction(action.request)
-            guard !Task.isCancelled else { return }
-            if case .completed(let result) = model.currentNodeCacheVerification {
-                phase = .completed(result)
+        guard action == .verify || action == .npmCache else {
+            await prepareCleanupPlan(verification: nil)
+            return
+        }
+
+        let failureTitle = LocalizedStringResource("Cache Verification Failed")
+        guard !model.isBusy else {
+            phase = .failed(title: failureTitle, message: String(localized: "Another Task Is Running"))
+            return
+        }
+        phase = action == .verify ? .executing : .verifying
+        let previousOperationID: String? = if case .completed(let result) = model.currentNodeCacheVerification {
+            result.operation.operationId
+        } else {
+            nil
+        }
+        await model.performDirectNodeAction(NodeMaintenanceAction.verify.request)
+        guard !Task.isCancelled else { return }
+        guard case .completed(let verifyResult) = model.currentNodeCacheVerification,
+              verifyResult.operation.operationId != previousOperationID else {
+            phase = .failed(title: failureTitle, message: model.nodeOperationError ?? String(localized: failureTitle))
+            return
+        }
+        guard completedStatus(verifyResult) == .succeeded else {
+            let detail = verifyResult.operation.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            let message: String
+            if verifyResult.postflightError != nil {
+                message = String(localized: ActivityItemReason.stateUnavailable.message)
+            } else if let reason = verifyResult.operation.activityReason {
+                message = String(localized: reason.message)
+            } else if !detail.isEmpty {
+                message = detail
             } else {
-                phase = .failed(
-                    title: LocalizedStringResource("Cache Verification Failed"),
-                    message: model.nodeOperationError ?? String(localized: "Cache Verification Failed")
-                )
+                message = model.nodeOperationError ?? String(localized: failureTitle)
             }
+            phase = .failed(title: failureTitle, message: message)
             return
         }
-
-        if action == .npmCache {
-            phase = .verifying
-            await model.performDirectNodeAction(NodeMaintenanceAction.verify.request)
-            guard !Task.isCancelled else { return }
-            guard case .completed(let verifyResult) = model.currentNodeCacheVerification,
-                  completedStatus(verifyResult) == .succeeded
-            else {
-                let failureMessage: String = {
-                    if case .completed(let verifyResult) = model.currentNodeCacheVerification {
-                        if verifyResult.postflightError != nil {
-                            return String(localized: ActivityItemReason.stateUnavailable.message)
-                        }
-                        if let reason = verifyResult.operation.activityReason {
-                            return String(localized: reason.message)
-                        }
-                        let detail = verifyResult.operation.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-                        if !detail.isEmpty {
-                            return detail
-                        }
-                    }
-                    return model.nodeOperationError ?? String(localized: "Cache Verification Failed")
-                }()
-                phase = .failed(
-                    title: LocalizedStringResource("Cache Verification Failed"),
-                    message: failureMessage
-                )
-                return
-            }
+        if action == .verify {
+            phase = .completed(verifyResult)
+        } else {
             await prepareCleanupPlan(verification: verifyResult)
-            return
         }
-
-        await prepareCleanupPlan(verification: nil)
     }
 
     private func prepareCleanupPlan(verification: NodeActionResult?) async {

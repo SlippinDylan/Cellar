@@ -5,19 +5,20 @@ struct LibraryView: View {
     @ObservedObject private var coordinator: BatchOperationCoordinator
     @ObservedObject private var operationStore: OperationStore
     @ObservedObject private var uninstall: LibraryUninstallModel
-    @StateObject private var updates: PackageUpdatesModel
+    @ObservedObject private var updates: PackageUpdatesModel
     @State private var selectedTab = CatalogScopeTab.all
     @Binding private var query: String
     @Binding private var searchFocusRequest: UUID?
 
-    init(model: AppModel, uninstall: LibraryUninstallModel, query: Binding<String>, searchFocusRequest: Binding<UUID?>) {
+    init(model: AppModel, uninstall: LibraryUninstallModel, updates: PackageUpdatesModel,
+         query: Binding<String>, searchFocusRequest: Binding<UUID?>) {
         self.model = model
         _query = query
         _searchFocusRequest = searchFocusRequest
         coordinator = model.batchCoordinator
         operationStore = model.operationStore
         self.uninstall = uninstall
-        _updates = StateObject(wrappedValue: PackageUpdatesModel(model: model))
+        self.updates = updates
     }
 
     var body: some View {
@@ -40,9 +41,8 @@ struct LibraryView: View {
         ))
         .sheet(item: Binding(get: { updates.confirmation }, set: { if $0 == nil { updates.dismissConfirmation() } })) { confirmation in
             UpdatesConfirmationSheet(confirmation: confirmation, updates: updates)
-        }
-        .onDisappear {
-            updates.cancelPendingQueue()
+                .onAppear { model.beginModalPresentation() }
+                .onDisappear { model.endModalPresentation() }
         }
         .task(id: model.refreshedAt) {
             if model.checkedOutdatedRefresh != model.refreshedAt { await model.refreshHomeBackground(after: model.refreshedAt) }

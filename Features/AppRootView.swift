@@ -4,6 +4,7 @@ struct AppRootView: View {
     @FocusedValue(\.discoverToolbar) private var discoverToolbar
     @FocusedValue(\.libraryTabs) private var libraryTabs
     @StateObject private var uninstall: LibraryUninstallModel
+    @StateObject private var libraryUpdates: PackageUpdatesModel
     @StateObject private var discoverSearch: DiscoverSearchModel
     @StateObject private var discoverInstallation: DiscoverInstallationModel
     @StateObject private var discoverUpdates: PackageUpdatesModel
@@ -25,6 +26,7 @@ struct AppRootView: View {
     init(model: AppModel, updateController: ApplicationUpdateController, uninstall: LibraryUninstallModel) {
         self.model = model
         _uninstall = StateObject(wrappedValue: uninstall)
+        _libraryUpdates = StateObject(wrappedValue: PackageUpdatesModel(model: model))
         _discoverSearch = StateObject(wrappedValue: DiscoverSearchModel(dependencies: .live(service: model.service), operationStore: model.operationStore))
         _discoverInstallation = StateObject(wrappedValue: DiscoverInstallationModel(model: model))
         _discoverUpdates = StateObject(wrappedValue: PackageUpdatesModel(model: model))
@@ -255,6 +257,8 @@ struct AppRootView: View {
         .sheet(isPresented: Binding(get: { uninstall.presentedItem != nil && parentWindowHeight != nil }, set: { if !$0 { uninstall.dismissConfirmation() } })) {
             if let parentWindowHeight {
                 LibraryUninstallConfirmation(uninstall: uninstall, maximumHeight: parentWindowHeight * 0.7)
+                    .onAppear { model.beginModalPresentation() }
+                    .onDisappear { model.endModalPresentation() }
             }
         }
         .onChange(of: model.selectedDestination) { previous, current in
@@ -413,7 +417,8 @@ struct AppRootView: View {
         case .home:
             HomeView(model: model)
         case .library:
-            LibraryView(model: model, uninstall: uninstall, query: $libraryQuery, searchFocusRequest: $librarySearchFocusRequest)
+            LibraryView(model: model, uninstall: uninstall, updates: libraryUpdates,
+                        query: $libraryQuery, searchFocusRequest: $librarySearchFocusRequest)
         case .discover:
             DiscoverView(
                 model: model,

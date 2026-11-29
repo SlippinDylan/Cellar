@@ -14,12 +14,13 @@ enum ToolsCategory: String, CaseIterable, Identifiable {
 }
 
 enum SettingsCategory: String, CaseIterable, Identifiable {
-    case general, environment
+    case general, environment, about
     var id: Self { self }
     var title: LocalizedStringResource {
         switch self {
         case .general: LocalizedStringResource("General")
         case .environment: LocalizedStringResource("Environment Information")
+        case .about: LocalizedStringResource("About")
         }
     }
 }
@@ -53,6 +54,13 @@ enum NodeMaintenanceAction: String, CaseIterable, Identifiable {
         }
     }
     var request: NodeActionRequest { .init(action: .cleanup, subject: rawValue, value: self == .logs ? "100" : nil) }
+}
+
+struct CleanupTargetItem: Identifiable, Equatable, Sendable {
+    let path: String
+    let estimatedBytes: Int64?
+
+    var id: String { path }
 }
 
 enum RuntimeProtection {

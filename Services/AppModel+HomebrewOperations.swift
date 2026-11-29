@@ -88,6 +88,74 @@ extension AppModel {
         await executeHomebrewAction(plan)
     }
 
+    func planHomebrewCleanup() async throws -> HomebrewCleanupPlan {
+        guard !isBusy else { throw BatchOperationError.busy }
+        isHomebrewWorking = true
+        homebrewOperationError = nil
+        let operationID = operationStore.begin(context: .init(operation: .maintenance, scope: .homebrew(.formula), targets: [], stage: .checking))
+        defer {
+            isHomebrewWorking = false
+            operationStore.end(operationID)
+        }
+        return try await operationStore.performCancellable(operationID: operationID) {
+            try Task.checkCancellation()
+            let plan = try await self.service.planHomebrewCleanup()
+            try Task.checkCancellation()
+            return plan
+        }
+    }
+
+    func executeHomebrewCleanup(_ plan: HomebrewCleanupPlan) async throws -> HomebrewCleanupResult {
+        guard !isBusy, plan.canExecute else { throw BatchOperationError.busy }
+        isHomebrewWorking = true
+        homebrewOperationError = nil
+        let operationID = operationStore.begin(context: .init(operation: .maintenance, scope: .homebrew(.formula), targets: [], stage: .executing))
+        defer {
+            isHomebrewWorking = false
+            operationStore.end(operationID)
+        }
+        do {
+            let result = try await operationStore.performCancellable(operationID: operationID) {
+                try await self.service.executeHomebrewCleanup(plan)
+            }
+            recordDiagnostic(
+                id: operationID,
+                detail: "Homebrew cleanup removed \(result.removedCount) of \(plan.items.count) items; exit \(result.command.terminationStatus)"
+            )
+            activityStore?.append(ActivitySummary(
+                id: operationID,
+                operation: .maintenance,
+                scope: .homebrew(.formula),
+                targetDisplayNames: [],
+                date: Date(),
+                status: result.remainingCount == 0 ? .succeeded : .partiallySucceeded,
+                itemOutcomes: [],
+                reason: result.remainingCount == 0 ? nil : .stateUnavailable
+            ))
+            if let managers {
+                let refresh = Task { try await service.loadHomebrew(snapshot: managers) }
+                if let refreshed = try? await refresh.value {
+                    applyHomebrewReadResult(.success(refreshed), includingOutdated: true)
+                    refreshedAt = Date()
+                }
+            }
+            return result
+        } catch {
+            recordDiagnostic(id: operationID, detail: error.localizedDescription)
+            activityStore?.append(ActivitySummary(
+                id: operationID,
+                operation: .maintenance,
+                scope: .homebrew(.formula),
+                targetDisplayNames: [],
+                date: Date(),
+                status: error is CancellationError ? .cancelled : .failed,
+                itemOutcomes: [],
+                reason: .init(error: error)
+            ))
+            throw error
+        }
+    }
+
     private func executeHomebrewAction(_ plan: HomebrewActionPlan) async {
         guard !isBusy, plan.canExecute else { return }
         guard homebrewActionIsAvailable(plan.action) else {

@@ -58,6 +58,41 @@ final class HomebrewClientTests: XCTestCase {
         XCTAssertTrue(result.succeeded)
     }
 
+    func testCleanupDryRunParserAndDiskUsageMeasureHandleSizesSymlinksAndDedup() throws {
+        let output = """
+        Would remove: /Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz (12.3MB)
+        Would remove: /Users/demo/Library/Caches/Homebrew/downloads/b (with paren) (4.5MB)
+        Would remove: /Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz (12.3MB)
+        ==> This operation would free approximately 16.8MB of disk space.
+        """
+        XCTAssertEqual(
+            HomebrewClient.parseCleanupDryRunPaths(output),
+            [
+                "/Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz",
+                "/Users/demo/Library/Caches/Homebrew/downloads/b (with paren)"
+            ]
+        )
+
+        let root = FileManager.default.temporaryDirectory.appending(path: "CellarCleanupDiskUsage-\(UUID())")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let dir = root.appending(path: "cache-dir")
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let file = dir.appending(path: "blob.bin")
+        try Data(repeating: 0xAB, count: 8192).write(to: file)
+
+        let symlink = root.appending(path: "link")
+        try FileManager.default.createSymbolicLink(at: symlink, withDestinationURL: dir)
+        let missing = root.appending(path: "missing").path
+
+        let items = CleanupDiskUsage.measure(paths: [dir.path, symlink.path, missing])
+        XCTAssertEqual(items.count, 3)
+        XCTAssertGreaterThan(try XCTUnwrap(items[0].estimatedBytes), 0)
+        XCTAssertNil(items[1].estimatedBytes)
+        XCTAssertNil(items[2].estimatedBytes)
+    }
+
     func testUnknownHomebrewSourceOrVersionCannotPrepareAWritableConfirmation() async throws {
         for field in ["source", "version"] {
             let fixture = try FakeBrewFixture()

@@ -346,3 +346,42 @@ enum CaskRemovalFileSystem {
         return directory
     }
 }
+
+enum CleanupDiskUsage {
+    static func measure(paths: [String], includeSizes: Bool = true) -> [CleanupTargetItem] {
+        paths.map { path in
+            CleanupTargetItem(
+                path: path,
+                estimatedBytes: includeSizes ? estimatedBytes(at: path) : nil
+            )
+        }
+    }
+
+    static func estimatedBytes(at path: String) -> Int64? {
+        guard !path.isEmpty, path != "/" else { return nil }
+        let url = URL(filePath: path)
+        let parentPhysical = CaskRemovalFileSystem.physicalURL(url.deletingLastPathComponent())
+        let physical = parentPhysical.appending(path: url.lastPathComponent).path
+        var total: Int64 = 0
+        var sawRoot = false
+        var rootIsSymlink = false
+        let budget = CaskRemovalScanBudget(entries: 150_000, duration: .seconds(4))
+        do {
+            try CaskRemovalFileSystem.walk(physical, budget: budget) { node, depth in
+                if depth == 0 {
+                    sawRoot = true
+                    if node.isSymbolicLink {
+                        rootIsSymlink = true
+                        return false
+                    }
+                }
+                if node.isSymbolicLink { return false }
+                total += node.bytes
+                return node.isDirectory
+            }
+            return (sawRoot && !rootIsSymlink) ? total : nil
+        } catch {
+            return nil
+        }
+    }
+}

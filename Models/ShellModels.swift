@@ -44,11 +44,16 @@ struct ShellActionPlanPayload: Decodable, Sendable {
 }
 
 struct ShellActionPlan: Identifiable, Sendable {
+    static let defaultTidyCacheDirectory = "~/.cache/zsh"
+    static let defaultTidyBackupDirectory = "~/.zsh/backups"
+
     let id: UUID
     let request: ShellActionRequest
     let payload: ShellActionPlanPayload
     let generatedAt: Date
     var candidates: [String] = []
+    var tidyCacheDirectory: String = defaultTidyCacheDirectory
+    var tidyBackupDirectory: String = defaultTidyBackupDirectory
 
     var canExecute: Bool { payload.executable }
 }

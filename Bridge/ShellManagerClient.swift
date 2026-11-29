@@ -95,20 +95,26 @@ actor ShellManagerClient {
         return plan
     }
 
-    func planConfiguration(plugins: [String], theme: String, managerDirectory: URL) async throws -> ShellConfigurationPlan {
+    func planConfiguration(plugins: [String]? = nil, theme: String? = nil, managerDirectory: URL) async throws -> ShellConfigurationPlan {
         let snapshot = try await loadSnapshot(managerDirectory: managerDirectory, managerAvailable: true)
         let available = Set(snapshot.defaultPluginNames + snapshot.installedCustomPlugins)
-        let selected = Set(plugins).union(["git"])
-        guard selected.isSubset(of: available),
-              snapshot.availableThemes.contains(theme) || theme == snapshot.currentTheme else {
-            throw BridgeError.managerFailure(code: "terminal-selection-unavailable", detail: nil)
+        let selectedPlugins = plugins.map { Set($0).union(["git"]) }
+        if let selectedPlugins {
+            guard selectedPlugins.isSubset(of: available) else {
+                throw BridgeError.managerFailure(code: "terminal-selection-unavailable", detail: nil)
+            }
+        }
+        if let theme {
+            guard snapshot.availableThemes.contains(theme) || theme == snapshot.currentTheme else {
+                throw BridgeError.managerFailure(code: "terminal-selection-unavailable", detail: nil)
+            }
         }
         let original = try regularZshrcContents()
         var plans: [ShellActionPlan] = []
-        if Set(snapshot.activePlugins) != selected {
-            plans.append(try await plan(.init(action: .setPlugins, subject: selected.sorted().joined(separator: ",")), managerDirectory: managerDirectory))
+        if let selectedPlugins, Set(snapshot.activePlugins) != selectedPlugins {
+            plans.append(try await plan(.init(action: .setPlugins, subject: selectedPlugins.sorted().joined(separator: ",")), managerDirectory: managerDirectory))
         }
-        if snapshot.currentTheme != theme {
+        if let theme, snapshot.currentTheme != theme {
             plans.append(try await plan(.init(action: .switchTheme, subject: theme), managerDirectory: managerDirectory))
         }
         guard original == (try regularZshrcContents()) else { throw BridgeError.managerFailure(code: "plan-stale", detail: nil) }
@@ -236,6 +242,9 @@ actor ShellManagerClient {
     }
 
     private func executeTidy(_ plan: ShellActionPlan, confirmation: TidyConfirmation, managerDirectory: URL) async throws -> ShellOperationResult {
+        let targetCache = try Self.resolveUserHomeDirectoryInput(plan.tidyCacheDirectory, homeURL: homeURL)
+        let targetBackup = try Self.resolveUserHomeDirectoryInput(plan.tidyBackupDirectory, homeURL: homeURL)
+
         let currentDiscovery = try discoverTidyCandidates()
         let currentZshenv = try readOptionalConfigurationFile(at: zshenvURL, symlinkCode: "zshenv-is-symlink")
         let currentZshrc = try readOptionalConfigurationFile(at: zshrcURL, symlinkCode: "zshrc-not-regular-file")
@@ -246,14 +255,14 @@ actor ShellManagerClient {
             throw BridgeError.managerFailure(code: "plan-stale", detail: nil)
         }
 
-        try ensureDirectory(backupDirectoryURL)
-        try ensureDirectory(cacheDirectoryURL)
+        try ensureDirectory(targetBackup.url)
+        try ensureDirectory(targetCache.url)
 
         var backupPath = ""
         var changedPaths: [String] = []
 
-        // 1. Keep ZSH_COMPDUMP in ~/.zshenv (matching setup-zsh.sh).
-        let updatedZshenv = try Self.updatedZshenvForTidy(currentZshenv?.contents)
+        // 1. Keep ZSH_COMPDUMP in ~/.zshenv pointing at the validated cache directory.
+        let updatedZshenv = try Self.updatedZshenvForTidy(currentZshenv?.contents, cacheRelativePath: targetCache.relativeSubpath)
         if currentZshenv?.contents != updatedZshenv {
             if let currentZshenv {
                 let saved = try createBackup(of: currentZshenv.contents, named: ".zshenv")
@@ -331,13 +340,14 @@ actor ShellManagerClient {
             }
         }
 
-        // 4. Move historical backups into ~/.zsh/backups (skipping collisions without overwriting).
+        // 4. Move historical backups into the validated backup directory (rechecking ancestors right before move).
         for path in confirmation.backupFiles {
             do {
                 try Task.checkCancellation()
+                try ensureDirectory(targetBackup.url)
                 let sourceURL = URL(filePath: path)
                 try requireRegularFile(at: sourceURL, code: "tidy-nonregular-candidate")
-                let destinationURL = backupDirectoryURL.appending(path: sourceURL.lastPathComponent)
+                let destinationURL = targetBackup.url.appending(path: sourceURL.lastPathComponent)
                 if pathExistsNoFollow(at: destinationURL) { continue }
                 try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
                 changedPaths.append(destinationURL.path)

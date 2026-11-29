@@ -453,4 +453,41 @@ extension HomebrewClient {
         }
     }
 
+    var cleanupEnvironment: [String: String] {
+        var env = environment
+        env["HOMEBREW_NO_AUTO_UPDATE"] = "1"
+        env["HOMEBREW_NO_INSTALL_CLEANUP"] = "1"
+        env["HOMEBREW_NO_AUTOREMOVE"] = "1"
+        env["HOMEBREW_NO_ENV_HINTS"] = "1"
+        return env
+    }
+
+    func planCleanup() async throws -> HomebrewCleanupPlan {
+        try validateExecutable()
+        let output = try await run(["cleanup", "-n"], environment: cleanupEnvironment)
+        guard !output.standardOutputWasTruncated, !output.standardErrorWasTruncated else {
+            throw HomebrewClientError.outputTruncated(arguments: output.arguments)
+        }
+        guard output.terminationStatus == 0 else {
+            throw HomebrewClientError.commandFailed(output)
+        }
+        let paths = Self.parseCleanupDryRunPaths(output.standardOutput)
+        let items = CleanupDiskUsage.measure(paths: paths)
+        return HomebrewCleanupPlan(id: UUID(), items: items, generatedAt: Date())
+    }
+
+    static func parseCleanupDryRunPaths(_ output: String) -> [String] {
+        var seen = Set<String>()
+        var paths: [String] = []
+        for rawLine in output.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard line.hasPrefix("Would remove: ") else { continue }
+            var path = String(line.dropFirst("Would remove: ".count))
+            path = path.replacingOccurrences(of: #" \([^()/]+\)$"#, with: "", options: .regularExpression)
+            guard path.hasPrefix("/"), seen.insert(path).inserted else { continue }
+            paths.append(path)
+        }
+        return paths
+    }
+
 }

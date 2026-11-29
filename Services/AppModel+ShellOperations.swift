@@ -20,9 +20,15 @@ extension AppModel {
         }
     }
 
-    func executeShellPlan(confirmed: ShellActionPlan? = nil) async {
+    func executeShellPlan(
+        confirmed: ShellActionPlan? = nil,
+        tidyCacheDirectory: String? = nil,
+        tidyBackupDirectory: String? = nil
+    ) async {
         if let confirmed, shellPlan?.id != confirmed.id || shellPlan?.request != confirmed.request { return }
-        guard let plan = shellPlan, plan.canExecute, !isBusy, let managers else { return }
+        guard var plan = shellPlan, plan.canExecute, !isBusy, let managers else { return }
+        if let tidyCacheDirectory { plan.tidyCacheDirectory = tidyCacheDirectory }
+        if let tidyBackupDirectory { plan.tidyBackupDirectory = tidyBackupDirectory }
         shellPlan = nil
         isShellWorking = true
         shellOperationError = nil

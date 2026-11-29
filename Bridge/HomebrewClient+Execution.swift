@@ -32,6 +32,32 @@ extension HomebrewClient {
         }
     }
 
+    func executeCleanup(_ plan: HomebrewCleanupPlan) async throws -> HomebrewCleanupResult {
+        try await withMutationLock {
+            guard plan.canExecute else {
+                throw HomebrewClientError.invalidPlan("Homebrew cleanup plan has no removable items")
+            }
+            guard Date().timeIntervalSince(plan.generatedAt) <= 300 else {
+                throw HomebrewClientError.stateChanged
+            }
+            try validateExecutable()
+            let output = try await run(["cleanup"], environment: cleanupEnvironment)
+            guard !output.standardOutputWasTruncated, !output.standardErrorWasTruncated else {
+                throw HomebrewClientError.outputTruncated(arguments: output.arguments)
+            }
+            guard output.terminationStatus == 0 else {
+                throw HomebrewClientError.commandFailed(output)
+            }
+            let remaining = plan.items.filter { CaskRemovalFileSystem.exists($0.path) }.count
+            return HomebrewCleanupResult(
+                plan: plan,
+                command: output,
+                removedCount: max(0, plan.items.count - remaining),
+                remainingCount: remaining
+            )
+        }
+    }
+
     private func executeConfirmed(_ plan: HomebrewActionPlan, progress: CaskRemovalProgressReporter?,
                                   installationRemoved: inout Bool) async throws -> HomebrewActionResult {
         guard plan.canExecute else {

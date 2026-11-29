@@ -109,6 +109,14 @@ actor SystemProbeService {
         try await requireHomebrewClient().execute(plan, caskRemovalProgress: caskRemovalProgress)
     }
 
+    func planHomebrewCleanup() async throws -> HomebrewCleanupPlan {
+        try await requireHomebrewClient().planCleanup()
+    }
+
+    func executeHomebrewCleanup(_ plan: HomebrewCleanupPlan) async throws -> HomebrewCleanupResult {
+        try await requireHomebrewClient().executeCleanup(plan)
+    }
+
     func loadShell(snapshot: SnapshotStatus) async throws -> ShellStatus {
         try await shellClient.loadSnapshot(
             managerDirectory: shellManagerDirectory(snapshot),
@@ -124,7 +132,7 @@ actor SystemProbeService {
         try await shellClient.execute(plan, managerDirectory: shellManagerDirectory(snapshot))
     }
 
-    func planTerminalConfiguration(plugins: [String], theme: String, snapshot: SnapshotStatus) async throws -> ShellConfigurationPlan {
+    func planTerminalConfiguration(plugins: [String]? = nil, theme: String? = nil, snapshot: SnapshotStatus) async throws -> ShellConfigurationPlan {
         try await shellClient.planConfiguration(plugins: plugins, theme: theme, managerDirectory: shellManagerDirectory(snapshot))
     }
 

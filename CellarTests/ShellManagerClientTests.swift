@@ -336,6 +336,52 @@ final class ShellManagerClientTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: dump.path))
     }
 
+    func testTidyValidatesCustomPathsAndAppliesCustomCacheAndBackupDirectories() async throws {
+        let fixture = try ShellManagerFixture()
+        defer { fixture.remove() }
+        let backupSource = fixture.homeDirectory.appending(path: ".zshrc.backup-20260101")
+        try Data("# backup".utf8).write(to: backupSource)
+
+        XCTAssertTrue(ShellManagerClient.validTidyDirectoryInput("~/custom/cache", homeURL: fixture.homeDirectory))
+        XCTAssertTrue(ShellManagerClient.validTidyDirectoryInput(fixture.homeDirectory.appending(path: "custom/backups").path, homeURL: fixture.homeDirectory))
+        for invalid in ["", " ", "~", "~/../escape", "/tmp/outside", "relative/path", "~/bad;dir", "~/bad$(id)", "~/bad\tdir", "~/.zshenv", "~/.zshenv/cache", "~/.zshrc", "~/.zprofile.bak", "~/.zshrc.backup-2026", "~/.oh-my-zsh/cache", "~/.zcompdump-host"] {
+            XCTAssertFalse(ShellManagerClient.validTidyDirectoryInput(invalid, homeURL: fixture.homeDirectory), invalid)
+        }
+
+        var reservedPlan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        reservedPlan.tidyBackupDirectory = "~/.zshenv"
+        do {
+            _ = try await fixture.client.execute(reservedPlan, managerDirectory: fixture.managerDirectory)
+            XCTFail("Reserved Zsh startup path must be rejected before creating directories")
+        } catch BridgeError.managerFailure(let code, _) {
+            XCTAssertEqual(code, "tidy-unsafe-destination")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.homeDirectory.appending(path: ".zshenv").path))
+
+        let worldWritable = fixture.homeDirectory.appending(path: "shared-writable")
+        try FileManager.default.createDirectory(at: worldWritable, withIntermediateDirectories: false)
+        try FileManager.default.setAttributes([.posixPermissions: 0o777], ofItemAtPath: worldWritable.path)
+        var writablePlan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        writablePlan.tidyBackupDirectory = "~/shared-writable/backups"
+        do {
+            _ = try await fixture.client.execute(writablePlan, managerDirectory: fixture.managerDirectory)
+            XCTFail("World-writable custom directory ancestor must be rejected")
+        } catch BridgeError.managerFailure(let code, _) {
+            XCTAssertEqual(code, "tidy-unsafe-destination")
+        }
+
+        var plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        plan.tidyCacheDirectory = "~/custom/zsh-cache"
+        plan.tidyBackupDirectory = "~/custom/zsh-backups"
+
+        let result = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+        XCTAssertEqual(result.status, "ok")
+        let zshenv = try String(contentsOf: fixture.homeDirectory.appending(path: ".zshenv"), encoding: .utf8)
+        XCTAssertTrue(zshenv.contains("export ZSH_COMPDUMP=\"$HOME/custom/zsh-cache/.zcompdump-$HOST\""))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: backupSource.path))
+        XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.homeDirectory.appending(path: "custom/zsh-backups/.zshrc.backup-20260101").path))
+    }
+
     // MARK: - Plugin Staging Security Boundaries
 
     @MainActor

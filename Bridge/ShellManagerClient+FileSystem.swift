@@ -25,7 +25,7 @@ extension ShellManagerClient {
         return Data((lines.joined(separator: "\n") + "\n").utf8)
     }
 
-    static func updatedZshenvForTidy(_ existing: Data?) throws -> Data {
+    static func updatedZshenvForTidy(_ existing: Data?, cacheRelativePath: String = ".cache/zsh") throws -> Data {
         let text: String
         if let existing {
             guard let decoded = String(data: existing, encoding: .utf8) else {
@@ -39,8 +39,63 @@ extension ShellManagerClient {
         while lines.last == "" { lines.removeLast() }
         if !lines.isEmpty { lines.append("") }
         lines.append(compdumpComment)
-        lines.append(compdumpSetting)
+        lines.append("export ZSH_COMPDUMP=\"$HOME/\(cacheRelativePath)/.zcompdump-$HOST\"")
         return Data((lines.joined(separator: "\n") + "\n").utf8)
+    }
+
+    static func validTidyDirectoryInput(_ raw: String, homeURL: URL = FileManager.default.homeDirectoryForCurrentUser) -> Bool {
+        (try? resolveUserHomeDirectoryInput(raw, homeURL: homeURL)) != nil
+    }
+
+    static func resolveUserHomeDirectoryInput(_ raw: String, homeURL: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> (url: URL, relativeSubpath: String) {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+        }
+        let forbidden = CharacterSet(charactersIn: "\"'$`\\;|&<>()*?").union(.controlCharacters)
+        guard trimmed.rangeOfCharacter(from: forbidden) == nil else {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+        }
+
+        let canonicalHome = homeURL.standardizedFileURL
+        let homePath = canonicalHome.path
+        let rawURL: URL
+        if trimmed == "~" {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+        } else if trimmed.hasPrefix("~/") {
+            let suffix = String(trimmed.dropFirst(2))
+            guard !suffix.isEmpty, !suffix.split(separator: "/").contains("..") else {
+                throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+            }
+            rawURL = canonicalHome.appending(path: suffix)
+        } else if trimmed.hasPrefix("/") {
+            guard !trimmed.split(separator: "/").contains("..") else {
+                throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+            }
+            rawURL = URL(filePath: trimmed)
+        } else {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+        }
+
+        let resolved = rawURL.standardizedFileURL
+        guard resolved.path.hasPrefix(homePath + "/") else {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+        }
+        let relative = String(resolved.path.dropFirst(homePath.count + 1))
+        let components = relative.split(separator: "/")
+        guard !relative.isEmpty, !components.contains(".."), let first = components.first else {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+        }
+        let reservedRoots: Set<Substring> = [".zshenv", ".zshrc", ".zprofile", ".zprofile.bak", ".zlogin", ".zlogout", ".oh-my-zsh"]
+        guard !reservedRoots.contains(first),
+              !first.hasPrefix(".zcompdump"),
+              !first.hasPrefix(".zshrc.backup-"),
+              !first.hasPrefix(".zshrc.backup."),
+              !first.hasPrefix(".zprofile.backup-"),
+              !first.hasPrefix(".zprofile.backup.") else {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
+        }
+        return (resolved, relative)
     }
 
     static func cleanedZshrcForTidy(_ contents: Data) throws -> Data {
@@ -204,17 +259,21 @@ extension ShellManagerClient {
     }
 
     func ensureDirectory(_ url: URL) throws {
-        // Verify each ancestor under HOME is a real directory, never traversing a symlink.
-        let homePath = homeURL.standardizedFileURL.path
+        // Verify each ancestor under HOME is a real directory owned by the current user and not world-writable.
+        let canonicalHome = homeURL.standardizedFileURL
+        let homePath = canonicalHome.path
         let targetPath = url.standardizedFileURL.path
+        let currentUID = getuid()
         if targetPath.hasPrefix(homePath + "/") {
             let relative = String(targetPath.dropFirst(homePath.count + 1))
-            var cursor = homeURL
+            var cursor = canonicalHome
             for component in relative.split(separator: "/") {
                 cursor = cursor.appending(path: String(component))
                 var metadata = stat()
                 if lstat(cursor.path, &metadata) == 0 {
-                    guard metadata.st_mode & S_IFMT == S_IFDIR else {
+                    guard metadata.st_mode & S_IFMT == S_IFDIR,
+                          metadata.st_uid == currentUID,
+                          (metadata.st_mode & 0o022) == 0 else {
                         throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
                     }
                 } else if errno == ENOENT {
@@ -227,7 +286,9 @@ extension ShellManagerClient {
         }
         var metadata = stat()
         if lstat(url.path, &metadata) == 0 {
-            guard metadata.st_mode & S_IFMT == S_IFDIR else {
+            guard metadata.st_mode & S_IFMT == S_IFDIR,
+                  metadata.st_uid == currentUID,
+                  (metadata.st_mode & 0o022) == 0 else {
                 throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
             }
             return

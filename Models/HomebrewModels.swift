@@ -171,6 +171,26 @@ struct HomebrewResidualPath: Identifiable, Sendable {
     var id: String { "\(artifactKind):\(path)" }
 }
 
+struct HomebrewCleanupPlan: Identifiable, Sendable {
+    let id: UUID
+    let items: [CleanupTargetItem]
+    let generatedAt: Date
+
+    var canExecute: Bool { !items.isEmpty }
+    var totalEstimatedBytes: Int64? {
+        let sizes = items.compactMap(\.estimatedBytes)
+        guard !sizes.isEmpty else { return nil }
+        return sizes.reduce(0, +)
+    }
+}
+
+struct HomebrewCleanupResult: Sendable {
+    let plan: HomebrewCleanupPlan
+    let command: HomebrewCommandOutput
+    let removedCount: Int
+    let remainingCount: Int
+}
+
 enum HomebrewAction: String, Sendable {
     case install
     case upgrade

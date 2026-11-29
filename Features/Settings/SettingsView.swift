@@ -4,13 +4,19 @@ struct SettingsView: View {
     @ObservedObject var model: AppModel
     @ObservedObject var relaunchController: ApplicationRelaunchController
     @ObservedObject var operationStore: OperationStore
+    private let updateController: ApplicationUpdateController
     @State private var pendingLanguage: ApplicationLanguage
     @State private var showsRestartConfirmation = false
     @State private var showsRestartBlocked = false
 
-    init(model: AppModel, relaunchController: ApplicationRelaunchController) {
+    init(
+        model: AppModel,
+        relaunchController: ApplicationRelaunchController,
+        updateController: ApplicationUpdateController
+    ) {
         self.model = model
         self.relaunchController = relaunchController
+        self.updateController = updateController
         operationStore = model.operationStore
         _pendingLanguage = State(initialValue: relaunchController.selectedLanguage)
     }
@@ -20,6 +26,7 @@ struct SettingsView: View {
             switch model.selectedSettingsCategory {
             case .general: generalPane
             case .environment: EnvironmentInformationView(model: model)
+            case .about: AboutView(updateController: updateController)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

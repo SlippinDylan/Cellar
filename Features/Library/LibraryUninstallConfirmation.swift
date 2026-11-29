@@ -69,7 +69,7 @@ struct LibraryUninstallConfirmation: View {
                         }
                     }
                 }
-                .buttonStyle(.glass)
+                .buttonStyle(.bordered)
                 .buttonBorderShape(.capsule)
                 .controlSize(.large)
                 .padding(.horizontal, 20)

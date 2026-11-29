@@ -27,12 +27,12 @@ final class AppShellTests: XCTestCase {
     }
 
     func testDestinationContractAndDefaultSelection() {
-        XCTAssertEqual(AppDestination.primaryDestinations, [.home, .library, .discover, .tools, .maintenance])
-        XCTAssertEqual(AppDestination.bottomDestinations, [.settings, .about])
-        XCTAssertEqual(AppDestination.allCases.map(\.rawValue), ["home", "library", "discover", "tools", "maintenance", "settings", "about"])
+        XCTAssertEqual(AppDestination.primaryDestinations, [.home, .library, .discover, .environment, .maintenance])
+        XCTAssertEqual(AppDestination.bottomDestinations, [.settings])
+        XCTAssertEqual(AppDestination.allCases.map(\.rawValue), ["home", "library", "discover", "environment", "maintenance", "settings"])
         XCTAssertEqual(AppModel.live().selectedDestination, .home)
-        XCTAssertEqual(AppModel.live().selectedToolsCategory, .terminal)
-        XCTAssertEqual(ToolsCategory.allCases, [.terminal, .homebrewSources, .npmSources, .runtime])
+        XCTAssertNil(AppModel.live().maintenanceSubpage)
+        XCTAssertEqual(MaintenanceSubpage.allCases, [.homebrewTaps, .terminalThemes, .terminalPlugins])
     }
 
     func testSidebarPinsUtilityDestinationsInABottomSafeAreaBar() throws {
@@ -47,23 +47,25 @@ final class AppShellTests: XCTestCase {
     func testSidebarKeyboardNavigationCrossesGroupsAndStopsAtTheEdges() {
         let model = AppModel.live()
         let view = AppRootView(model: model, updateController: ApplicationUpdateController(updaterEnabled: false))
-        let destinations: [AppDestination] = [.home, .library, .discover, .tools, .maintenance, .settings, .about]
+        let destinations: [AppDestination] = [.home, .library, .discover, .environment, .maintenance, .settings]
         for (previous, next) in zip(destinations, destinations.dropFirst()) {
             XCTAssertEqual(view.adjacentSidebarDestination(to: previous, forward: true), next)
             XCTAssertEqual(view.adjacentSidebarDestination(to: next, forward: false), previous)
         }
         XCTAssertNil(view.adjacentSidebarDestination(to: .home, forward: false))
-        XCTAssertNil(view.adjacentSidebarDestination(to: .about, forward: true))
+        XCTAssertNil(view.adjacentSidebarDestination(to: .settings, forward: true))
         XCTAssertEqual(model.selectedDestination, .home)
     }
 
-    func testSidebarAboutFollowsSettings() throws {
+    func testSidebarPinsSettingsAtBottomAndHostsAboutInsideSettings() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let shell = try String(contentsOf: root.appending(path: "Features/AppRootView.swift"), encoding: .utf8)
-        XCTAssertEqual(AppDestination.bottomDestinations, [.settings, .about])
+        let settings = try String(contentsOf: root.appending(path: "Features/Settings/SettingsView.swift"), encoding: .utf8)
+        XCTAssertEqual(AppDestination.bottomDestinations, [.settings])
         XCTAssertTrue(shell.contains("ForEach(AppDestination.bottomDestinations)"))
         XCTAssertFalse(shell.contains("@Environment(\\.openSettings)"))
         XCTAssertTrue(shell.contains("SettingsView(model: model"))
+        XCTAssertTrue(settings.contains("AboutView(updateController: updateController)"))
         XCTAssertFalse(shell.contains(".selectionDisabled()"))
     }
 
@@ -79,23 +81,26 @@ final class AppShellTests: XCTestCase {
         XCTAssertFalse(commands.contains("openSettings"))
     }
 
-    func testAboutCommandTargetsTheIndependentMainWindowDestination() throws {
+    func testAboutCommandTargetsSettingsAboutCategoryInMainWindow() throws {
         let model = AppModel.live()
         var presentations = 0
 
-        model.showDestination(.about) { id, identity in
+        model.selectedSettingsCategory = .about
+        model.showDestination(.settings) { id, identity in
             XCTAssertEqual(id, AppScene.mainWindowID)
             XCTAssertEqual(identity, .main)
             presentations += 1
         }
 
-        XCTAssertEqual(model.selectedDestination, .about)
+        XCTAssertEqual(model.selectedDestination, .settings)
+        XCTAssertEqual(model.selectedSettingsCategory, .about)
         XCTAssertEqual(presentations, 1)
 
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let commands = try String(contentsOf: root.appending(path: "Features/AppCommands.swift"), encoding: .utf8)
         XCTAssertTrue(commands.contains("CommandGroup(replacing: .appInfo)"))
-        XCTAssertTrue(commands.contains("model.showDestination(.about)"))
+        XCTAssertTrue(commands.contains("model.selectedSettingsCategory = .about"))
+        XCTAssertTrue(commands.contains("model.showDestination(.settings)"))
     }
 
     func testMainWindowAndControlsUseTheRequestedMacOS26Presentation() throws {
@@ -170,8 +175,7 @@ final class AppShellTests: XCTestCase {
 
         XCTAssertTrue(shell.contains("ToolbarItem(id: \"refreshing-actions\", placement: .primaryAction)"))
         XCTAssertTrue(shell.contains("ToolbarItem(id: \"idle-actions\", placement: .primaryAction)"))
-        XCTAssertTrue(shell.contains("ToolbarItem(id: \"library-tabs-expanded\", placement: .automatic)"))
-        XCTAssertTrue(shell.contains("ToolbarItem(id: \"library-tabs-collapsed\", placement: .automatic)"))
+        XCTAssertTrue(shell.contains("ToolbarItem(id: \"library-tabs\", placement: .navigation)"))
         XCTAssertFalse(shell.contains("model.selectedDestination == .library ? Text(\"\")"))
         XCTAssertTrue(shell.contains("ControlGroup {"))
         XCTAssertTrue(shell.contains(".controlGroupStyle(.navigation)"))
@@ -181,7 +185,8 @@ final class AppShellTests: XCTestCase {
         XCTAssertFalse(shell.contains("@FocusedValue(\\.activityActions)"))
         XCTAssertTrue(shell.contains("ToolbarSpacer(.fixed, placement: .primaryAction)"))
         XCTAssertTrue(shell.contains("ToolbarItem(id: \"library-actions-search\", placement: .primaryAction)"))
-        XCTAssertEqual(shell.components(separatedBy: ".frame(minWidth: 130, idealWidth: 240, maxWidth: 320)").count - 1, 2)
+        XCTAssertTrue(shell.contains("private func toolbarSearchField("))
+        XCTAssertTrue(shell.contains(".frame(minWidth: 130, idealWidth: 240, maxWidth: 320)"))
         let commands = try String(contentsOf: root.appending(path: "Features/AppCommands.swift"), encoding: .utf8)
         XCTAssertTrue(commands.contains("CommandGroup(replacing: .newItem) {}"))
         XCTAssertTrue(toolbarPages.allSatisfy { !$0.contains(".toolbar {") })
@@ -214,7 +219,7 @@ final class AppShellTests: XCTestCase {
     func testSettingsNavigationSharesStateAndHasNoHostedConstructionSideEffects() async {
         let model = AppModel.live()
         var presentations = 0
-        for destination in [.settings, .tools, .library] as [AppDestination] {
+        for destination in [.settings, .maintenance, .library] as [AppDestination] {
             for _ in 0..<2 { model.showDestination(destination) { _, _ in presentations += 1 } }
             XCTAssertEqual(model.selectedDestination, destination)
         }
@@ -248,8 +253,8 @@ final class AppShellTests: XCTestCase {
 
     func testSharedIntentNavigatesAndBusyRefreshDoesNotStartIO() async {
         let model = AppModel.live()
-        await model.performShellAction(.show(.tools))
-        XCTAssertEqual(model.selectedDestination, .tools)
+        await model.performShellAction(.show(.maintenance))
+        XCTAssertEqual(model.selectedDestination, .maintenance)
         model.isNodeWorking = true
         await model.performShellAction(.refresh)
         XCTAssertNil(model.managers)
@@ -258,7 +263,7 @@ final class AppShellTests: XCTestCase {
 
     func testActiveTerminalResultUsesVerifiedStepOutcomesInsteadOfOperationPresence() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let terminal = try String(contentsOf: root.appending(path: "Features/Settings/TerminalSettingsView.swift"), encoding: .utf8)
+        let terminal = try String(contentsOf: root.appending(path: "Features/Tools/TerminalConfigurationPresentation.swift"), encoding: .utf8)
         XCTAssertTrue(terminal.contains("result.stepOutcomes.enumerated()"))
         XCTAssertTrue(terminal.contains("outcome.status.activityTitle"))
         XCTAssertFalse(terminal.contains("result.operations.enumerated()"))
@@ -294,5 +299,12 @@ final class AppShellTests: XCTestCase {
         XCTAssertFalse(settings.contains("TerminalSettingsView"))
         XCTAssertTrue(settings.contains("changeLanguage(pendingLanguage)"))
         XCTAssertTrue(settings.contains(".onReceive(relaunchController.$selectedLanguage)"))
+
+        XCTAssertTrue(commands.contains("Button(\"About Cellar\")"))
+        XCTAssertTrue(commands.contains(".disabled(!onboardingState.isCompleted || model.activeModalCount > 0)"))
+        let home = try String(contentsOf: root.appending(path: "Features/Home/HomeView.swift"), encoding: .utf8)
+        XCTAssertFalse(home.contains("HomeSetupSheet"))
+        XCTAssertFalse(home.contains("Button("))
+        XCTAssertTrue(shell.contains("model.maintenanceSubpage = nil"))
     }
 }

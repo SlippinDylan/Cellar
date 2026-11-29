@@ -7,7 +7,6 @@ struct LibraryView: View {
     @ObservedObject private var uninstall: LibraryUninstallModel
     @StateObject private var updates: PackageUpdatesModel
     @State private var selectedTab = CatalogScopeTab.all
-    @State private var lastBrewTab = CatalogScopeTab.brewAll
     @Binding private var query: String
     @Binding private var searchFocusRequest: UUID?
 
@@ -39,13 +38,6 @@ struct LibraryView: View {
             updateAll: { prepareAll(targets, scope: selectedTab.scope, subtype: selectedTab.subtype) },
             checkUpdates: { Task { await model.retryPackageUpdateChecks() } }
         ))
-        .onChange(of: selectedTab) { _, tab in
-            if tab == .brew {
-                selectedTab = lastBrewTab
-            } else if tab.isBrew {
-                lastBrewTab = tab
-            }
-        }
         .sheet(item: Binding(get: { updates.confirmation }, set: { if $0 == nil { updates.dismissConfirmation() } })) { confirmation in
             UpdatesConfirmationSheet(confirmation: confirmation, updates: updates)
         }

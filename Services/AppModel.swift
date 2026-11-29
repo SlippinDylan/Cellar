@@ -38,8 +38,8 @@ final class AppModel: ObservableObject {
     @Published var shellActionResult: ShellActionResult?
     @Published var shellOperationError: String?
     @Published var isShellWorking = false
-    @Published var selectedToolsCategory: ToolsCategory = .terminal
     @Published var selectedSettingsCategory: SettingsCategory = .general
+    @Published var maintenanceSubpage: MaintenanceSubpage?
     @Published var terminalConfigurationPlan: ShellConfigurationPlan?
     @Published var terminalConfigurationResult: ShellConfigurationResult?
     @Published private(set) var activeModalCount = 0
@@ -143,7 +143,7 @@ final class AppModel: ObservableObject {
         switch action {
         case .refresh:
             guard !isBusy else { return }
-            if selectedDestination == .tools && selectedToolsCategory == .homebrewSources && homebrew?.isInstalled == true {
+            if selectedDestination == .environment && maintenanceSubpage == .homebrewTaps && homebrew?.isInstalled == true {
                 await performHomebrewMetadataUpdate()
             }
             await refresh()

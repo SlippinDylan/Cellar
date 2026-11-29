@@ -825,6 +825,14 @@ final class DiscoverTests: XCTestCase {
         XCTAssertGreaterThan(caskTimestamp, midRefresh)
         XCTAssertLessThanOrEqual(formulaTimestamp, midRefresh)
     }
+
+    func testBatchInstallAvailableScopesReflectProviderAvailability() {
+        let npm = DiscoverNPMContext(environment: environment, registryURL: CatalogWebsites.npmRegistry)
+        XCTAssertEqual(DiscoverBatchInstallSheet.availableScopes(for: .init(homebrewAvailable: false, npm: nil)), [])
+        XCTAssertEqual(DiscoverBatchInstallSheet.availableScopes(for: .init(homebrewAvailable: true, npm: nil)), [.homebrewFormula, .homebrewCask])
+        XCTAssertEqual(DiscoverBatchInstallSheet.availableScopes(for: .init(homebrewAvailable: false, npm: npm)), [.npm])
+        XCTAssertEqual(DiscoverBatchInstallSheet.availableScopes(for: .init(homebrewAvailable: true, npm: npm)), [.homebrewFormula, .homebrewCask, .npm])
+    }
 }
 
 private actor DiscoverSearchFixture {

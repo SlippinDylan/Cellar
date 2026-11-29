@@ -16,6 +16,7 @@ struct AppRootView: View {
     @State private var librarySearchFocusRequest: UUID?
     @State private var discoverScope = DiscoverSearchScope.all
     @State private var discoverQuery = ""
+    @StateObject private var maintenanceToolbar = MaintenanceToolbarState()
 
     init(model: AppModel, updateController: ApplicationUpdateController) {
         self.init(model: model, updateController: updateController, uninstall: LibraryUninstallModel(model: model))
@@ -61,15 +62,34 @@ struct AppRootView: View {
                     if model.selectedDestination == .home || model.selectedDestination == .maintenance {
                         ToolbarItem(id: "page-title", placement: .navigation) {
                             Text(model.selectedDestination.title)
-                                .font(.headline)
+                                .font(AppLayout.pageTitleFont)
                                 .accessibilityAddTraits(.isHeader)
+                                .padding(.leading, 12)
                         }
                         .sharedBackgroundVisibility(.hidden)
                     }
-                    if model.selectedDestination == .tools {
-                        ToolbarItem(id: "tools-categories", placement: .navigation) {
-                            ToolbarCategoryPicker(selection: $model.selectedToolsCategory,
-                                                  label: LocalizedStringResource("Environment"), title: { $0.title })
+                    if model.selectedDestination == .environment {
+                        if let subpage = model.maintenanceSubpage {
+                            ToolbarItem(id: "maintenance-back", placement: .navigation) {
+                                HStack(spacing: 10) {
+                                    ToolbarBackButton {
+                                        model.maintenanceSubpage = nil
+                                    }
+                                    .disabled(model.isBusy)
+                                    ToolbarTitleStack(subpage.title, subtitle: maintenanceSubpageSubtitle)
+                                        .accessibilityAddTraits(.isHeader)
+                                }
+                                .padding(.leading, 8)
+                            }
+                            .sharedBackgroundVisibility(.hidden)
+                        } else {
+                            ToolbarItem(id: "page-title", placement: .navigation) {
+                                Text(model.selectedDestination.title)
+                                    .font(AppLayout.pageTitleFont)
+                                    .accessibilityAddTraits(.isHeader)
+                                    .padding(.leading, 12)
+                            }
+                            .sharedBackgroundVisibility(.hidden)
                         }
                     }
                     if model.selectedDestination == .settings {
@@ -79,15 +99,10 @@ struct AppRootView: View {
                         }
                     }
                     if model.selectedDestination == .library, let libraryTabs {
-                        if libraryTabs.selected.isBrew {
-                            ToolbarItem(id: "library-tabs-expanded", placement: .automatic) {
-                                CatalogToolbarScopeTabs(actions: libraryTabs)
-                            }
-                        } else {
-                            ToolbarItem(id: "library-tabs-collapsed", placement: .automatic) {
-                                CatalogToolbarScopeTabs(actions: libraryTabs)
-                            }
+                        ToolbarItem(id: "library-tabs", placement: .navigation) {
+                            CatalogToolbarScopeTabs(actions: libraryTabs)
                         }
+                        .sharedBackgroundVisibility(.hidden)
                     }
                     if model.selectedDestination == .discover, let discoverToolbar {
                         ToolbarItem(id: "discover-scopes", placement: .navigation) {
@@ -98,10 +113,12 @@ struct AppRootView: View {
                     ToolbarSpacer(.flexible, placement: .primaryAction)
                     if model.selectedDestination == .discover, let discoverToolbar {
                         ToolbarItem(id: "discover-search", placement: .primaryAction) {
-                            CatalogToolbarSearchField(text: discoverToolbar.query, focusRequest: discoverToolbar.focusRequest,
-                                                      prompt: LocalizedStringResource("Search Software"), onSubmit: discoverToolbar.submit)
-                                .frame(minWidth: 130, idealWidth: 240, maxWidth: 320)
-                                .glassEffect(.regular, in: Capsule())
+                            toolbarSearchField(
+                                text: discoverToolbar.query,
+                                focusRequest: discoverToolbar.focusRequest,
+                                prompt: LocalizedStringResource("Search Software"),
+                                onSubmit: discoverToolbar.submit
+                            )
                         }
                         .sharedBackgroundVisibility(.hidden)
                         ToolbarSpacer(.fixed, placement: .primaryAction)
@@ -109,31 +126,122 @@ struct AppRootView: View {
                     if model.selectedDestination == .library {
                         ToolbarItem(id: "library-actions-search", placement: .primaryAction) {
                             HStack(spacing: 8) {
-                                CatalogToolbarSearchField(text: $libraryQuery, focusRequest: librarySearchFocusRequest,
-                                                          prompt: LocalizedStringResource("Search Installed Software"))
-                                    .frame(minWidth: 130, idealWidth: 240, maxWidth: 320)
-                                    .glassEffect(.regular, in: Capsule())
+                                toolbarSearchField(
+                                    text: $libraryQuery,
+                                    focusRequest: librarySearchFocusRequest,
+                                    prompt: LocalizedStringResource("Search Installed Software")
+                                )
                                 RefreshToolbarButton(model: model)
                                     .frame(width: 36, height: 36)
                                     .glassEffect(.regular, in: Circle())
-                                    .overlay {
-                                        if isRefreshActive {
-                                            ProgressView().controlSize(.small)
-                                                .allowsHitTesting(false)
-                                                .accessibilityHidden(true)
-                                        }
-                                    }
+                                    .overlay { refreshSpinnerOverlay }
                             }
                         }
                         .sharedBackgroundVisibility(.hidden)
-                    } else if isRefreshActive {
-                        ToolbarItem(id: "refreshing-actions", placement: .primaryAction) {
-                            toolbarControlGroup
+                    } else if model.selectedDestination == .discover, let discoverToolbar {
+                        ToolbarItem(id: "discover-actions", placement: .primaryAction) {
+                            ControlGroup {
+                                Button {
+                                    discoverToolbar.openBatchInstall()
+                                } label: {
+                                    Label("Batch Install", systemImage: "square.stack.3d.up")
+                                        .labelStyle(.iconOnly)
+                                }
+                                .help("Batch Install")
+                                .disabled(!discoverToolbar.canBatchInstall)
+
+                                RefreshToolbarButton(model: model)
+                            }
+                            .controlGroupStyle(.navigation)
+                            .overlay(alignment: .trailing) { refreshSpinnerOverlay }
+                        }
+                    } else if model.selectedDestination == .environment, let subpage = model.maintenanceSubpage {
+                        switch subpage {
+                        case .homebrewTaps:
+                            ToolbarItem(id: "maintenance-taps-actions", placement: .primaryAction) {
+                                ControlGroup {
+                                    Button {
+                                        maintenanceToolbar.addTapAction?()
+                                    } label: {
+                                        Label("Add Tap", systemImage: "plus")
+                                            .labelStyle(.iconOnly)
+                                    }
+                                    .help("Add Tap")
+                                    .disabled(!canMutateTapsInToolbar)
+
+                                    RefreshToolbarButton(
+                                        model: model,
+                                        help: model.homebrew?.isInstalled == true
+                                            ? LocalizedStringResource("Update Homebrew Metadata")
+                                            : LocalizedStringResource("Refresh Local Environment (⌘R)")
+                                    ) {
+                                        if model.homebrew?.isInstalled == true {
+                                            await model.performHomebrewMetadataUpdate()
+                                        } else {
+                                            await model.performShellAction(.refresh)
+                                        }
+                                    }
+                                }
+                                .controlGroupStyle(.navigation)
+                                .overlay(alignment: .trailing) { refreshSpinnerOverlay }
+                            }
+                        case .terminalThemes:
+                            if model.shell?.ohMyZshInstalled == true {
+                                ToolbarItem(id: "maintenance-themes-search", placement: .primaryAction) {
+                                    toolbarSearchField(
+                                        text: $maintenanceToolbar.themeSearchText,
+                                        focusRequest: nil,
+                                        prompt: LocalizedStringResource("Search Themes")
+                                    )
+                                }
+                                .sharedBackgroundVisibility(.hidden)
+                                ToolbarSpacer(.fixed, placement: .primaryAction)
+                            }
+                            defaultRefreshToolbarItem
+                        case .terminalPlugins:
+                            if model.shell?.ohMyZshInstalled == true {
+                                ToolbarItem(id: "maintenance-plugins-search", placement: .primaryAction) {
+                                    toolbarSearchField(
+                                        text: $maintenanceToolbar.pluginSearchText,
+                                        focusRequest: nil,
+                                        prompt: LocalizedStringResource("Search Plugins")
+                                    )
+                                }
+                                .sharedBackgroundVisibility(.hidden)
+                                ToolbarSpacer(.fixed, placement: .primaryAction)
+                                ToolbarItem(id: "maintenance-plugins-actions", placement: .primaryAction) {
+                                    ControlGroup {
+                                        Button {
+                                            maintenanceToolbar.installPluginAction?()
+                                        } label: {
+                                            Label("Install from GitHub", systemImage: "plus")
+                                                .labelStyle(.iconOnly)
+                                        }
+                                        .help("Install from GitHub")
+                                        .disabled(model.isBusy || maintenanceToolbar.installPluginAction == nil)
+
+                                        if maintenanceToolbar.pluginsHasChanges {
+                                            Button {
+                                                maintenanceToolbar.applyPluginsAction?()
+                                            } label: {
+                                                Label("Apply", systemImage: "checkmark")
+                                                    .labelStyle(.iconOnly)
+                                            }
+                                            .help("Apply")
+                                            .disabled(model.isBusy || maintenanceToolbar.applyPluginsAction == nil)
+                                        }
+
+                                        RefreshToolbarButton(model: model)
+                                    }
+                                    .controlGroupStyle(.navigation)
+                                    .overlay(alignment: .trailing) { refreshSpinnerOverlay }
+                                }
+                            } else {
+                                defaultRefreshToolbarItem
+                            }
                         }
                     } else {
-                        ToolbarItem(id: "idle-actions", placement: .primaryAction) {
-                            toolbarControlGroup
-                        }
+                        defaultRefreshToolbarItem
                     }
 
                 }
@@ -154,13 +262,25 @@ struct AppRootView: View {
                 libraryQuery = ""
                 librarySearchFocusRequest = nil
             }
+            if previous == .environment && current != .environment {
+                model.maintenanceSubpage = nil
+                maintenanceToolbar.reset()
+            }
+        }
+        .onChange(of: model.maintenanceSubpage) { _, current in
+            if current != nil {
+                maintenanceToolbar.resetSearch()
+            }
         }
         .onChange(of: model.discoverContext) { _, context in
             if discoverSearch.resultContext != nil, discoverSearch.resultContext?.npm != context.npm {
                 discoverSearch.invalidate()
             }
         }
-        .task { await model.refreshOnLaunch() }
+        .task(id: model.refreshedAt == nil) {
+            guard model.refreshedAt == nil && !model.isRefreshing else { return }
+            await model.refreshOnLaunch()
+        }
         .alert("Operation in Progress", isPresented: Binding(
             get: { operationStore.terminationBlockedNotice },
             set: { if !$0 { operationStore.dismissTerminationBlockedNotice() } }
@@ -199,8 +319,7 @@ struct AppRootView: View {
            model.homebrewPlan == nil,
            model.shellPlan == nil,
            model.terminalConfigurationPlan == nil,
-           model.selectedDestination != .home,
-           model.selectedDestination != .maintenance {
+           model.selectedDestination != .home {
             errors += [model.nodeOperationError, model.homebrewOperationError, model.shellOperationError].compactMap { $0 }
         }
         errors.removeAll { $0.isEmpty }
@@ -217,19 +336,71 @@ struct AppRootView: View {
         model.dismissShellFeedback()
     }
 
+    private func toolbarSearchField(
+        text: Binding<String>,
+        focusRequest: UUID?,
+        prompt: LocalizedStringResource,
+        onSubmit: (() -> Void)? = nil
+    ) -> some View {
+        CatalogToolbarSearchField(text: text, focusRequest: focusRequest, prompt: prompt, onSubmit: onSubmit)
+            .frame(minWidth: 130, idealWidth: 240, maxWidth: 320)
+            .glassEffect(.regular, in: Capsule())
+    }
+
+    @ToolbarContentBuilder
+    private var defaultRefreshToolbarItem: some ToolbarContent {
+        if isRefreshActive {
+            ToolbarItem(id: "refreshing-actions", placement: .primaryAction) {
+                toolbarControlGroup
+            }
+        } else {
+            ToolbarItem(id: "idle-actions", placement: .primaryAction) {
+                toolbarControlGroup
+            }
+        }
+    }
+
+    @ViewBuilder
+    private var refreshSpinnerOverlay: some View {
+        if isRefreshActive {
+            ProgressView()
+                .controlSize(.small)
+                .frame(width: 36, height: 36)
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+        }
+    }
+
     private var toolbarControlGroup: some View {
         ControlGroup {
             RefreshToolbarButton(model: model)
         }
         .controlGroupStyle(.navigation)
-        .overlay(alignment: .leading) {
-            if isRefreshActive {
-                ProgressView()
-                    .controlSize(.small)
-                    .frame(width: 36, height: 36)
-                    .allowsHitTesting(false)
-                    .accessibilityHidden(true)
-            }
+        .overlay(alignment: .leading) { refreshSpinnerOverlay }
+    }
+
+    private var canMutateTapsInToolbar: Bool {
+        model.homebrew?.isInstalled == true
+            && !model.homebrewRefreshFailed
+            && model.homebrew?.snapshot?.sectionErrors[.taps] == nil
+            && !model.isBusy
+            && maintenanceToolbar.addTapAction != nil
+    }
+
+    private var maintenanceSubpageSubtitle: String? {
+        switch model.maintenanceSubpage {
+        case .homebrewTaps:
+            guard let snapshot = model.homebrew?.snapshot, snapshot.sectionErrors[.taps] == nil else { return nil }
+            return String(localized: "\(snapshot.taps.count) Taps")
+        case .terminalThemes:
+            guard let shell = model.shell, shell.ohMyZshInstalled else { return nil }
+            let currentThemeDisplay = shell.currentTheme.isEmpty ? "—" : shell.currentTheme
+            return "\(String(localized: "Current Theme: \(currentThemeDisplay)")) · \(String(localized: "\(shell.availableThemes.count) Themes"))"
+        case .terminalPlugins:
+            guard let shell = model.shell, shell.ohMyZshInstalled else { return nil }
+            return String(localized: "\(maintenanceToolbar.selectedPluginCount) Selected Plugins")
+        case nil:
+            return nil
         }
     }
 
@@ -253,14 +424,12 @@ struct AppRootView: View {
                 scope: $discoverScope,
                 query: $discoverQuery
             )
-        case .tools:
-            ToolsView(model: model)
+        case .environment:
+            EnvironmentView(model: model, toolbarState: maintenanceToolbar)
         case .maintenance:
             MaintenanceView(model: model)
         case .settings:
-            SettingsView(model: model, relaunchController: .shared)
-        case .about:
-            AboutView(updateController: updateController)
+            SettingsView(model: model, relaunchController: .shared, updateController: updateController)
         }
     }
 
@@ -327,9 +496,17 @@ func toolbarRefreshActive(model: AppModel, operationStore: OperationStore) -> Bo
 private struct RefreshToolbarButton: View {
     @ObservedObject var model: AppModel
     @ObservedObject private var operationStore: OperationStore
+    let help: LocalizedStringResource
+    let action: (@MainActor () async -> Void)?
 
-    init(model: AppModel) {
+    init(
+        model: AppModel,
+        help: LocalizedStringResource = "Refresh Local Environment (⌘R)",
+        action: (@MainActor () async -> Void)? = nil
+    ) {
         self.model = model
+        self.help = help
+        self.action = action
         operationStore = model.operationStore
     }
 
@@ -339,18 +516,24 @@ private struct RefreshToolbarButton: View {
                 Color.clear.frame(width: 18, height: 18)
             }
             .accessibilityLabel("Refresh")
-            .help("Refresh Local Environment (⌘R)")
+            .help(help)
             .disabled(true)
             .allowsHitTesting(false)
             .buttonStyle(.automatic)
         } else {
             Button {
-                Task { await model.performShellAction(.refresh) }
+                Task {
+                    if let action {
+                        await action()
+                    } else {
+                        await model.performShellAction(.refresh)
+                    }
+                }
             } label: {
                 Label("Refresh", systemImage: "arrow.clockwise")
                     .labelStyle(.iconOnly)
             }
-            .help("Refresh Local Environment (⌘R)")
+            .help(help)
             .disabled(model.isBusy)
             .buttonStyle(.automatic)
         }

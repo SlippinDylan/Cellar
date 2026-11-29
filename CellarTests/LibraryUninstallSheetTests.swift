@@ -35,7 +35,7 @@ final class LibraryUninstallSheetTests: XCTestCase {
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { attached.fulfill() }
         await fulfillment(of: [attached], timeout: 3)
         let sheet = try XCTUnwrap(window.attachedSheet)
-        model.selectedDestination = .about
+        model.selectedDestination = .settings
         let navigated = expectation(description: "Navigation rendered")
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { navigated.fulfill() }
         await fulfillment(of: [navigated], timeout: 3)

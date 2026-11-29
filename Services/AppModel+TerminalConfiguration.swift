@@ -1,7 +1,7 @@
 import Foundation
 
 extension AppModel {
-    func prepareTerminalConfiguration(plugins: [String], theme: String) async {
+    func prepareTerminalConfiguration(plugins: [String]? = nil, theme: String? = nil) async {
         guard !isBusy, let managers else { return }
         isShellWorking = true
         shellOperationError = nil
@@ -53,7 +53,7 @@ extension AppModel {
     }
 
     func openRuntimeTools() {
-        selectedToolsCategory = .runtime
-        selectedDestination = .tools
+        maintenanceSubpage = nil
+        selectedDestination = .environment
     }
 }

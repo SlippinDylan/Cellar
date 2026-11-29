@@ -293,15 +293,16 @@ final class LibraryTests: XCTestCase {
         XCTAssertEqual(LibraryContentState(readStates: [.failed, .available], totalCount: 3, matchCount: 1), .available)
     }
 
-    func testLibraryTabsMapExpandedBrewChildrenToExactScopes() {
-        XCTAssertFalse(CatalogScopeTab.all.isBrew)
-        XCTAssertFalse(CatalogScopeTab.npm.isBrew)
-        XCTAssertTrue([CatalogScopeTab.brew, .brewAll, .formula, .cask].allSatisfy(\.isBrew))
+    func testLibraryTabsMapFlatScopesToExactFilters() {
+        XCTAssertEqual(CatalogScopeTab.allCases, [.all, .formula, .cask, .npm])
         XCTAssertEqual(CatalogScopeTab.all.scope, .all)
+        XCTAssertEqual(CatalogScopeTab.formula.scope, .homebrew)
+        XCTAssertEqual(CatalogScopeTab.cask.scope, .homebrew)
         XCTAssertEqual(CatalogScopeTab.npm.scope, .npm)
-        XCTAssertEqual(CatalogScopeTab.brewAll.subtype, .all)
+        XCTAssertEqual(CatalogScopeTab.all.subtype, .all)
         XCTAssertEqual(CatalogScopeTab.formula.subtype, .formula)
         XCTAssertEqual(CatalogScopeTab.cask.subtype, .cask)
+        XCTAssertEqual(CatalogScopeTab.npm.subtype, .all)
     }
 
     func testUninstallIntentNormalizesOneItemAndRejectsMultipleTargets() throws {

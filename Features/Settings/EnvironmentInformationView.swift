@@ -263,23 +263,36 @@ struct EnvironmentFooterView<Content: View>: View {
     @ViewBuilder var content: Content
 
     var body: some View {
-        VStack(spacing: 2) { content }
+        Group(subviews: content) { subviews in
+            HStack(spacing: 6) {
+                Spacer(minLength: 0)
+                ForEach(Array(subviews.enumerated()), id: \.offset) { index, subview in
+                    if index > 0 {
+                        let separator = "·"
+                        Text(verbatim: separator)
+                            .foregroundStyle(.tertiary)
+                    }
+                    subview
+                }
+            }
+            .lineLimit(1)
+            .truncationMode(.middle)
             .font(.caption)
             .foregroundStyle(.secondary)
-            .multilineTextAlignment(.center)
             .textSelection(.enabled)
             .labeledContentStyle(EnvironmentFooterRowStyle())
-            .frame(maxWidth: .infinity)
-            .padding(.top, 8)
+        }
+        .frame(maxWidth: .infinity, alignment: .trailing)
+        .padding(.top, 4)
     }
 }
 
 private struct EnvironmentFooterRowStyle: LabeledContentStyle {
     func makeBody(configuration: Configuration) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 6) {
+        HStack(alignment: .firstTextBaseline, spacing: 4) {
             configuration.label
             configuration.content
         }
-        .fixedSize(horizontal: false, vertical: true)
+        .fixedSize(horizontal: true, vertical: false)
     }
 }

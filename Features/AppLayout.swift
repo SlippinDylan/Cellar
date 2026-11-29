@@ -7,6 +7,8 @@ enum AppLayout {
     static let minimumInfoRowHeight: CGFloat = 32
     static let minimumControlRowHeight: CGFloat = 40
     static let minimumDescribedRowHeight: CGFloat = 52
+    static let pageTitleFont: Font = .title3.weight(.semibold)
+    static let pageSubtitleFont: Font = .caption
 }
 
 extension View {
@@ -108,6 +110,67 @@ struct DashboardSectionHeader<Trailing: View>: View {
     }
 }
 
+struct SectionStatusLine: View {
+    let items: [String]
+
+    init(_ items: [String]) {
+        self.items = items.filter { !$0.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
+    }
+
+    var body: some View {
+        if !items.isEmpty {
+            Text(verbatim: items.joined(separator: " · "))
+                .font(.caption)
+                .foregroundStyle(.secondary)
+                .lineLimit(1)
+                .truncationMode(.middle)
+                .fixedSize(horizontal: false, vertical: true)
+                .textSelection(.enabled)
+        }
+    }
+}
+
+struct ToolbarTitleStack: View {
+    let title: LocalizedStringResource
+    let subtitle: String?
+
+    init(_ title: LocalizedStringResource, subtitle: String? = nil) {
+        self.title = title
+        self.subtitle = subtitle
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 1) {
+            Text(title)
+                .font(AppLayout.pageTitleFont)
+                .lineLimit(1)
+            if let subtitle, !subtitle.isEmpty {
+                Text(verbatim: subtitle)
+                    .font(AppLayout.pageSubtitleFont)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+            }
+        }
+    }
+}
+
+struct ToolbarBackButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "chevron.left")
+                .font(.system(size: 14, weight: .semibold))
+                .frame(width: 36, height: 36)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .glassEffect(.regular.interactive(), in: Circle())
+        .accessibilityLabel("Back")
+        .help("Back")
+    }
+}
+
 struct SettingsPage<Content: View>: View {
     var fillsViewport = false
     @ViewBuilder var content: Content
@@ -181,12 +244,15 @@ struct SettingsTextField: View {
     let title: LocalizedStringResource
     @Binding var text: String
     let prompt: String
+    var showsTitle = true
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text(title)
-                .font(.callout)
-                .foregroundStyle(.secondary)
+            if showsTitle {
+                Text(title)
+                    .font(.callout)
+                    .foregroundStyle(.secondary)
+            }
             TextField(title, text: $text, prompt: Text(verbatim: prompt))
                 .labelsHidden()
                 .textFieldStyle(.roundedBorder)

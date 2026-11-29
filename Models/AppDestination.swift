@@ -11,13 +11,12 @@ enum AppDestination: String, CaseIterable, Identifiable {
     case home
     case library
     case discover
-    case tools
+    case environment
     case maintenance
     case settings
-    case about
 
-    static let primaryDestinations: [Self] = [.home, .library, .discover, .tools, .maintenance]
-    static let bottomDestinations: [Self] = [.settings, .about]
+    static let primaryDestinations: [Self] = [.home, .library, .discover, .environment, .maintenance]
+    static let bottomDestinations: [Self] = [.settings]
     var id: Self { self }
 
     var title: LocalizedStringResource {
@@ -25,10 +24,9 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .home: LocalizedStringResource("Home")
         case .library: LocalizedStringResource("Library")
         case .discover: LocalizedStringResource("Discover")
-        case .tools: LocalizedStringResource("Environment")
+        case .environment: LocalizedStringResource("Environment")
         case .maintenance: LocalizedStringResource("Maintenance")
         case .settings: LocalizedStringResource("Settings")
-        case .about: LocalizedStringResource("About")
         }
     }
 
@@ -37,10 +35,25 @@ enum AppDestination: String, CaseIterable, Identifiable {
         case .home: "house"
         case .library: "square.grid.2x2"
         case .discover: "safari"
-        case .tools: "wrench.and.screwdriver"
-        case .maintenance: "stethoscope"
+        case .environment: "slider.horizontal.3"
+        case .maintenance: "wrench.and.screwdriver"
         case .settings: "gearshape"
-        case .about: "info.circle"
+        }
+    }
+}
+
+enum MaintenanceSubpage: String, CaseIterable, Identifiable {
+    case homebrewTaps
+    case terminalThemes
+    case terminalPlugins
+
+    var id: Self { self }
+
+    var title: LocalizedStringResource {
+        switch self {
+        case .homebrewTaps: LocalizedStringResource("Homebrew Taps")
+        case .terminalThemes: LocalizedStringResource("Terminal Themes")
+        case .terminalPlugins: LocalizedStringResource("Terminal Plugins")
         }
     }
 }

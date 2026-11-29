@@ -17,12 +17,34 @@ struct DiscoverBatchInstallSheet: View {
         GridItem(.flexible(), spacing: 10),
     ]
 
-    init(installation: DiscoverInstallationModel, context: DiscoverContext, initialScope: CatalogProviderScope, isBusy: Bool = false) {
+    init(installation: DiscoverInstallationModel, context: DiscoverContext, initialScope: CatalogProviderScope? = nil, isBusy: Bool = false) {
         self.installation = installation
         coordinator = installation.coordinator
         self.context = context
         self.isBusy = isBusy
-        _scope = State(initialValue: initialScope)
+        let available = Self.availableScopes(for: context)
+        let resolvedInitial: CatalogProviderScope
+        if let initialScope, available.contains(initialScope) {
+            resolvedInitial = initialScope
+        } else {
+            resolvedInitial = available.first ?? initialScope ?? .homebrewFormula
+        }
+        _scope = State(initialValue: resolvedInitial)
+    }
+
+    static func availableScopes(for context: DiscoverContext) -> [CatalogProviderScope] {
+        var scopes: [CatalogProviderScope] = []
+        if context.homebrewAvailable {
+            scopes.append(contentsOf: [.homebrewFormula, .homebrewCask])
+        }
+        if context.npm != nil {
+            scopes.append(.npm)
+        }
+        return scopes
+    }
+
+    private var availableScopes: [CatalogProviderScope] {
+        Self.availableScopes(for: context)
     }
 
     var body: some View {
@@ -42,6 +64,8 @@ struct DiscoverBatchInstallSheet: View {
                 Text("Installation Results").foregroundStyle(.secondary)
             } else if let preview = installation.preview {
                 Text(preview.intent.scope.libraryTitle).foregroundStyle(.secondary)
+            } else if availableScopes.count == 1, let onlyScope = availableScopes.first {
+                Text(scopeSubtitle(onlyScope)).foregroundStyle(.secondary)
             } else {
                 Text("Install Scope").foregroundStyle(.secondary)
             }
@@ -53,8 +77,8 @@ struct DiscoverBatchInstallSheet: View {
             }
         } content: {
             VStack(alignment: .leading, spacing: 12) {
-                if !installation.isSubmitting && installation.result == nil && installation.preview == nil {
-                    GlassCategoryPicker(selection: $scope, label: "Install Scope", title: scopeTitle)
+                if !installation.isSubmitting && installation.result == nil && installation.preview == nil && availableScopes.count > 1 {
+                    GlassCategoryPicker(selection: $scope, options: availableScopes, label: "Install Scope", title: scopeTitle)
                         .disabled(installation.isPreparing || isStartingPreview)
                         .frame(maxWidth: .infinity, alignment: .center)
                 }
@@ -130,6 +154,12 @@ struct DiscoverBatchInstallSheet: View {
             }
         }
         .interactiveDismissDisabled(installation.isSubmitting || isStartingInstall)
+        .onChange(of: context) { _, updated in
+            let available = Self.availableScopes(for: updated)
+            if !available.isEmpty && !available.contains(scope), let fallback = available.first {
+                scope = fallback
+            }
+        }
         .onDisappear {
             if !installation.isSubmitting && !isStartingInstall {
                 activeTask?.cancel()
@@ -240,6 +270,14 @@ struct DiscoverBatchInstallSheet: View {
         case .homebrewFormula: "Formula"
         case .homebrewCask: "Cask"
         case .npm: "NPM"
+        }
+    }
+
+    private func scopeSubtitle(_ scope: CatalogProviderScope) -> LocalizedStringResource {
+        switch scope {
+        case .homebrewFormula: "Homebrew · Formula"
+        case .homebrewCask: "Homebrew · Cask"
+        case .npm: "npm"
         }
     }
 

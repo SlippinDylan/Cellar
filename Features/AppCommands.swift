@@ -19,9 +19,10 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .newItem) {}
         CommandGroup(replacing: .appInfo) {
             Button("About Cellar") {
-                model.showDestination(.about) { openWindow(id: $0, value: $1) }
+                model.selectedSettingsCategory = .about
+                model.showDestination(.settings) { openWindow(id: $0, value: $1) }
             }
-            .disabled(!onboardingState.isCompleted)
+            .disabled(!onboardingState.isCompleted || model.activeModalCount > 0)
         }
         CommandGroup(after: .appInfo) {
             Button("Check for Updates…") { updateController.checkForUpdates() }
@@ -30,14 +31,14 @@ struct AppCommands: Commands {
         CommandGroup(replacing: .appSettings) {
             Button("Settings…") { model.showDestination(.settings) { openWindow(id: $0, value: $1) } }
                 .keyboardShortcut(",", modifiers: .command)
-                .disabled(!onboardingState.isCompleted)
+                .disabled(!onboardingState.isCompleted || model.activeModalCount > 0)
         }
         CommandMenu("Go") {
             ForEach(AppDestination.allCases) { destination in
                 Button {
                     model.showDestination(destination) { openWindow(id: $0, value: $1) }
                 } label: { Text(destination.title) }
-                    .disabled(!onboardingState.isCompleted)
+                    .disabled(!onboardingState.isCompleted || model.activeModalCount > 0)
             }
         }
         CommandGroup(after: .toolbar) {
@@ -45,7 +46,7 @@ struct AppCommands: Commands {
                 .keyboardShortcut("f", modifiers: .command)
                 .disabled(catalogSearchAction == nil)
             Button("Batch Install") { batchInstallAction?() }
-                .disabled(model.selectedDestination != .maintenance || batchInstallAction == nil || model.isBusy
+                .disabled(model.selectedDestination != .discover || batchInstallAction == nil || model.isBusy
                           || (!model.discoverContext.homebrewAvailable && model.discoverContext.npm == nil))
             Button("Update All") { packageUpdateActions?.updateAll() }
                 .disabled(model.selectedDestination != .library || packageUpdateActions?.canUpdateAll != true || model.isBusy)

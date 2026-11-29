@@ -2,15 +2,19 @@ import SwiftUI
 
 struct DiscoverView: View {
     @ObservedObject var model: AppModel
+    @ObservedObject private var dashboard: HomeDashboardModel
     @ObservedObject private var coordinator: BatchOperationCoordinator
     @ObservedObject private var operationStore: OperationStore
     @ObservedObject private var uninstall: LibraryUninstallModel
     @ObservedObject private var search: DiscoverSearchModel
     @ObservedObject private var installation: DiscoverInstallationModel
     @ObservedObject private var updates: PackageUpdatesModel
+    @StateObject private var batchInstallation: DiscoverInstallationModel
     @Binding private var scope: DiscoverSearchScope
     @Binding private var query: String
     @State private var searchFocusRequest: UUID?
+    @State private var activeSetupAction: EnvironmentSetupAction?
+    @State private var showsBatchInstall = false
 
     init(
         model: AppModel,
@@ -22,12 +26,14 @@ struct DiscoverView: View {
         query: Binding<String>
     ) {
         self.model = model
+        dashboard = model.homeDashboard
         coordinator = model.batchCoordinator
         operationStore = model.operationStore
         self.uninstall = uninstall
         self.search = search
         self.installation = installation
         self.updates = updates
+        _batchInstallation = StateObject(wrappedValue: DiscoverInstallationModel(model: model))
         _scope = scope
         _query = query
     }
@@ -73,8 +79,11 @@ struct DiscoverView: View {
             .contentMargins(AppLayout.spacing, for: .scrollContent)
         }
         .focusedSceneValue(\.catalogSearchAction) { searchFocusRequest = UUID() }
+        .focusedSceneValue(\.batchInstallAction, batchInstallSceneAction)
         .focusedSceneValue(\.discoverToolbar, DiscoverToolbarContext(scope: $scope, query: $query,
-                                                                    focusRequest: searchFocusRequest, submit: runSearch))
+                                                                    focusRequest: searchFocusRequest, submit: runSearch,
+                                                                    canBatchInstall: canBatchInstall && !model.isBusy && !installation.isQueueActive && !updates.isQueueActive,
+                                                                    openBatchInstall: openBatchInstall))
         .onChange(of: query) { _, newValue in
             if newValue.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
                 search.invalidate()
@@ -86,6 +95,54 @@ struct DiscoverView: View {
         .task(id: model.refreshedAt) {
             if model.checkedOutdatedRefresh != model.refreshedAt { await model.refreshHomeBackground(after: model.refreshedAt) }
         }
+        .sheet(item: $activeSetupAction) { action in
+            EnvironmentSetupSheet(
+                action: action,
+                model: model,
+                dashboard: dashboard
+            )
+        }
+        .sheet(isPresented: $showsBatchInstall) {
+            DiscoverBatchInstallSheet(
+                installation: batchInstallation,
+                context: model.discoverContext,
+                initialScope: initialBatchScope,
+                isBusy: model.isBusy
+            )
+            .onAppear { model.beginModalPresentation() }
+            .onDisappear { model.endModalPresentation() }
+        }
+    }
+
+    private var canBatchInstall: Bool {
+        model.discoverContext.homebrewAvailable || model.discoverContext.npm != nil
+    }
+
+    private var initialBatchScope: CatalogProviderScope {
+        switch scope {
+        case .homebrewCask:
+            return model.discoverContext.homebrewAvailable ? .homebrewCask : .npm
+        case .homebrewFormula, .all:
+            return model.discoverContext.homebrewAvailable ? .homebrewFormula : .npm
+        case .npm:
+            return model.discoverContext.npm != nil ? .npm : .homebrewFormula
+        }
+    }
+
+    private var batchInstallSceneAction: (() -> Void)? {
+        guard canBatchInstall,
+              !showsBatchInstall,
+              activeSetupAction == nil,
+              !installation.isQueueActive,
+              !updates.isQueueActive,
+              model.activeModalCount == 0 else { return nil }
+        return { openBatchInstall() }
+    }
+
+    private func openBatchInstall() {
+        batchInstallation.dismissPreview()
+        batchInstallation.dismissResult()
+        showsBatchInstall = true
     }
 
     private var activeOperations: [BatchItem: BatchOperation] {
@@ -168,17 +225,69 @@ struct DiscoverView: View {
         case .failed: ContentUnavailableView("Search Unavailable", systemImage: "exclamationmark.circle", description: Text("Check this source, then press Return to retry. Installed software remains available in Library."))
         case .cancelled: ContentUnavailableView("Search Cancelled", systemImage: "stop.circle", description: Text("Press Return to try again."))
         case .busy: ContentUnavailableView("Another Task Is Running", systemImage: "clock", description: Text("Wait for the current task to finish, then press Return."))
-        case .homebrewRequired: guidance("Homebrew Required", message: "Use Home to set up Homebrew, or Refresh to check the local environment.")
-        case .nodeRequired: guidance("Node and npm Required", message: "Use Home to check Node and npm. Search needs a known Node environment.")
-        case .registryRequired: guidance("Registry Required", message: "The effective npm Registry is unavailable. Check Sources and Refresh before searching.")
+        case .homebrewRequired:
+            let installState = dashboard.installationState(
+                homebrew: model.homebrew,
+                readFailed: model.homebrewRefreshFailed,
+                hasRefreshed: model.refreshedAt != nil
+            )
+            let message: LocalizedStringResource = if dashboard.installerHandoffPending {
+                LocalizedStringResource("Complete the official Homebrew installer window, then recheck.")
+            } else if installState == .commandLineToolsRequired {
+                LocalizedStringResource("Homebrew needs Apple’s Command Line Tools. macOS handles the installation.")
+            } else {
+                LocalizedStringResource("Install Homebrew to search and install Formulae and Casks.")
+            }
+            guidance("Homebrew Required", message: message) {
+                if dashboard.installerHandoffPending {
+                    Button("Go to Environment") { model.selectedDestination = .environment }
+                } else if installState == .commandLineToolsRequired {
+                    Button("Install Command Line Tools…") { activeSetupAction = .commandLineTools }
+                        .disabled(model.isBusy)
+                } else if installState == .notInstalled {
+                    Button("Install Homebrew") { activeSetupAction = .homebrew }
+                        .disabled(model.isBusy)
+                } else {
+                    Button("Go to Environment") { model.selectedDestination = .environment }
+                }
+            }
+        case .nodeRequired:
+            let canInstallNode = model.refreshedAt != nil
+                && !model.nodeRefreshFailed
+                && model.node == nil
+                && model.homebrew?.isInstalled == true
+            guidance(
+                "Node and npm Required",
+                message: canInstallNode
+                    ? LocalizedStringResource("Install Node.js with Homebrew to search and install npm packages.")
+                    : LocalizedStringResource("Install Node.js in Environment before searching npm packages.")
+            ) {
+                if canInstallNode {
+                    Button("Install Node with Homebrew") { activeSetupAction = .node }
+                        .disabled(model.isBusy)
+                } else {
+                    Button("Go to Environment") { model.selectedDestination = .environment }
+                }
+            }
+        case .registryRequired:
+            guidance("Registry Required", message: "The effective npm Registry is unavailable. Configure the registry in Environment before searching.") {
+                Button("Go to Environment") { model.selectedDestination = .environment }
+            }
         case .available: EmptyView()
         }
     }
 
-    private func guidance(_ title: LocalizedStringResource, message: LocalizedStringResource) -> some View {
-        VStack(spacing: 12) {
-            ContentUnavailableView { Label { Text(title) } icon: { Image(systemName: "shippingbox") } } description: { Text(message) }
-            Button("Go to Home") { model.selectedDestination = .home }
+    private func guidance<Actions: View>(
+        _ title: LocalizedStringResource,
+        message: LocalizedStringResource,
+        @ViewBuilder actions: () -> Actions
+    ) -> some View {
+        ContentUnavailableView {
+            Label { Text(title) } icon: { Image(systemName: "shippingbox") }
+        } description: {
+            Text(message)
+        } actions: {
+            actions()
         }
     }
 }
@@ -188,6 +297,8 @@ struct DiscoverToolbarContext {
     let query: Binding<String>
     let focusRequest: UUID?
     let submit: () -> Void
+    var canBatchInstall: Bool = false
+    var openBatchInstall: () -> Void = {}
 }
 
 private struct DiscoverToolbarKey: FocusedValueKey { typealias Value = DiscoverToolbarContext }

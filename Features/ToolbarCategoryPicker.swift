@@ -45,14 +45,40 @@ struct ToolbarCategoryPicker<Selection: CaseIterable & Hashable>: NSViewRepresen
     }
 }
 
-struct GlassCategoryPicker<Selection: CaseIterable & Hashable>: View {
+struct GlassCategoryPicker<Selection: Hashable>: View {
     @Binding var selection: Selection
+    let options: [Selection]
     let label: LocalizedStringResource
     let title: (Selection) -> LocalizedStringResource
 
+    init(
+        selection: Binding<Selection>,
+        options: [Selection],
+        label: LocalizedStringResource,
+        title: @escaping (Selection) -> LocalizedStringResource
+    ) {
+        self._selection = selection
+        self.options = options
+        self.label = label
+        self.title = title
+    }
+
+    init(
+        selection: Binding<Selection>,
+        label: LocalizedStringResource,
+        title: @escaping (Selection) -> LocalizedStringResource
+    ) where Selection: CaseIterable {
+        self.init(
+            selection: selection,
+            options: Array(Selection.allCases),
+            label: label,
+            title: title
+        )
+    }
+
     var body: some View {
         HStack(spacing: 2) {
-            ForEach(Array(Selection.allCases), id: \.self) { option in
+            ForEach(options, id: \.self) { option in
                 Button {
                     selection = option
                 } label: {

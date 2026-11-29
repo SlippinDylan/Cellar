@@ -147,6 +147,60 @@ final class ShellManagerClientTests: XCTestCase {
 
     // MARK: - Tidy Aligned with setup-zsh.sh
 
+    func testTidyRemovesNewZshenvOnSyntaxFailure() async throws {
+        let fixture = try ShellManagerFixture(validateSyntax: { url, _ in
+            XCTAssertEqual(url.lastPathComponent, ".zshenv")
+            XCTAssertFalse(try Data(contentsOf: url).isEmpty)
+            return 1
+        })
+        defer { fixture.remove() }
+        let plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        do {
+            _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+            XCTFail("Syntax failure must throw")
+        } catch BridgeError.managerFailure(let code, _) {
+            XCTAssertEqual(code, "shell-syntax-restored")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.homeDirectory.appending(path: ".zshenv").path))
+    }
+
+    func testTidyPreservesConcurrentZshenvEditOnSyntaxFailure() async throws {
+        let edit = Data("# concurrent edit".utf8)
+        let fixture = try ShellManagerFixture(validateSyntax: { url, _ in
+            try edit.append(to: url)
+            return 1
+        })
+        defer { fixture.remove() }
+        let plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        do {
+            _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+            XCTFail("Rollback must refuse to delete an edited file")
+        } catch BridgeError.managerFailure(let code, let detail) {
+            XCTAssertEqual(code, "shell-rollback-removal-failed")
+            XCTAssertTrue(try XCTUnwrap(detail).contains(".zshenv"))
+        }
+        let contents = try Data(contentsOf: fixture.homeDirectory.appending(path: ".zshenv"))
+        XCTAssertEqual(contents, try ShellManagerClient.updatedZshenvForTidy(nil) + edit)
+    }
+
+    func testTidyPreservesIdenticalZshenvReplacementOnValidationCancellation() async throws {
+        let fixture = try ShellManagerFixture(validateSyntax: { url, _ in
+            let contents = try Data(contentsOf: url)
+            try contents.write(to: url, options: .atomic)
+            throw CancellationError()
+        })
+        defer { fixture.remove() }
+        let plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        do {
+            _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+            XCTFail("Rollback must refuse to delete a replacement")
+        } catch BridgeError.managerFailure(let code, _) {
+            XCTAssertEqual(code, "shell-rollback-removal-failed")
+        }
+        XCTAssertEqual(try Data(contentsOf: fixture.homeDirectory.appending(path: ".zshenv")),
+                       try ShellManagerClient.updatedZshenvForTidy(nil))
+    }
+
     func testTidyWritesZshenvCleansOldZshrcCompdumpRemovesStaleCachesAndMovesBackups() async throws {
         let fixture = try ShellManagerFixture()
         defer { fixture.remove() }
@@ -217,6 +271,208 @@ final class ShellManagerClientTests: XCTestCase {
         _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
         XCTAssertEqual(try String(contentsOf: existing, encoding: .utf8), "existing")
         XCTAssertEqual(try String(contentsOf: source, encoding: .utf8), "source")
+    }
+
+    func testRemovingExcludedBackupStillMovesConfirmedBackupToCustomDirectory() async throws {
+        let fixture = try ShellManagerFixture()
+        defer { fixture.remove() }
+        let home = fixture.homeDirectory
+        let excluded = home.appending(path: ".zprofile.bak")
+        let confirmed = home.appending(path: ".zshrc.backup-confirmed")
+        let backups = home.appending(path: ".zsh/backups")
+        try FileManager.default.createDirectory(at: backups, withIntermediateDirectories: true)
+        try Data().write(to: backups.appending(path: excluded.lastPathComponent))
+        try Data().write(to: excluded)
+        let contents = Data("confirmed".utf8)
+        try contents.write(to: confirmed)
+
+        var plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        let previewPaths = plan.candidates.map { URL(filePath: $0).resolvingSymlinksInPath().path }
+        XCTAssertFalse(previewPaths.contains(excluded.resolvingSymlinksInPath().path))
+        XCTAssertTrue(previewPaths.contains(confirmed.resolvingSymlinksInPath().path))
+        try FileManager.default.removeItem(at: excluded)
+        try FileManager.default.createSymbolicLink(at: excluded, withDestinationURL: home)
+        plan.tidyBackupDirectory = "~/custom"
+        _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+
+        XCTAssertFalse(FileManager.default.fileExists(atPath: confirmed.path))
+        XCTAssertEqual(try Data(contentsOf: home.appending(path: "custom/.zshrc.backup-confirmed")), contents)
+    }
+
+    func testTidyRejectsCollisionInSelectedBackupDirectoryBeforeEditingConfiguration() async throws {
+        let fixture = try ShellManagerFixture()
+        defer { fixture.remove() }
+        let source = fixture.homeDirectory.appending(path: ".zprofile.bak")
+        try Data("source".utf8).write(to: source)
+        var plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        let directory = fixture.homeDirectory.appending(path: "custom")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let destination = directory.appending(path: source.lastPathComponent)
+        try Data("existing".utf8).write(to: destination)
+        plan.tidyBackupDirectory = "~/custom"
+        do {
+            _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+            XCTFail("The selected backup directory already contains the confirmed name")
+        } catch BridgeError.managerFailure(let code, let detail) {
+            XCTAssertEqual(code, "tidy-backup-collision")
+            XCTAssertEqual(URL(filePath: try XCTUnwrap(detail)).resolvingSymlinksInPath().path, destination.resolvingSymlinksInPath().path)
+        }
+        XCTAssertEqual(try Data(contentsOf: destination), Data("existing".utf8))
+        XCTAssertEqual(try Data(contentsOf: source), Data("source".utf8))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.homeDirectory.appending(path: ".zshenv").path))
+    }
+
+    func testTidyReportsCollisionCreatedDuringSyntaxValidationAsPartial() async throws {
+        let fixture = try ShellManagerFixture(validateSyntax: { config, _ in
+            let destination = config.deletingLastPathComponent().appending(path: "custom/.zprofile.bak")
+            try Data("existing".utf8).write(to: destination)
+            return 0
+        })
+        defer { fixture.remove() }
+        let source = fixture.homeDirectory.appending(path: ".zprofile.bak")
+        try Data("source".utf8).write(to: source)
+        var plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        plan.tidyBackupDirectory = "~/custom"
+        do {
+            _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+            XCTFail("An execution-time collision must be reported")
+        } catch let failure as ShellExecutionFailure {
+            XCTAssertEqual(failure.outcome, .partiallySucceeded)
+            guard case BridgeError.managerFailure(let code, _) = failure.cause else { return XCTFail("Missing collision detail") }
+            XCTAssertEqual(code, "tidy-backup-collision")
+        }
+        XCTAssertEqual(try Data(contentsOf: source), Data("source".utf8))
+        XCTAssertEqual(try Data(contentsOf: fixture.homeDirectory.appending(path: "custom/.zprofile.bak")), Data("existing".utf8))
+    }
+
+    func testTidyRejectsIdenticalContentReplacementSincePreviewBeforeAnyEdits() async throws {
+        let fixture = try ShellManagerFixture()
+        defer { fixture.remove() }
+        for name in [".zcompdump-test", ".zprofile.bak"] {
+            let file = fixture.homeDirectory.appending(path: name)
+            let contents = Data("same contents".utf8)
+            try contents.write(to: file)
+            let plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+            try contents.write(to: file, options: .atomic)
+            do {
+                _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+                XCTFail("The preview identified a different file")
+            } catch BridgeError.managerFailure(let code, _) {
+                XCTAssertEqual(code, "plan-stale")
+            }
+            XCTAssertEqual(try Data(contentsOf: file), contents)
+            XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.homeDirectory.appending(path: ".zshenv").path))
+        }
+    }
+
+    func testTidyPreservesReplacedCompdumpAndHistoricalBackupAfterPreflight() async throws {
+        for name in [".zsh/.zcompdump-test", ".zprofile.bak"] {
+            let fixture = try ShellManagerFixture(validateSyntax: { config, _ in
+                let source = config.deletingLastPathComponent().appending(path: name)
+                try Data("replacement".utf8).write(to: source, options: .atomic)
+                return 0
+            })
+            defer { fixture.remove() }
+            try FileManager.default.createDirectory(at: fixture.homeDirectory.appending(path: ".zsh"), withIntermediateDirectories: true)
+            let source = fixture.homeDirectory.appending(path: name)
+            try Data("original".utf8).write(to: source)
+            let plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+            do {
+                _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+                XCTFail("A replacement must remain untouched")
+            } catch let failure as ShellExecutionFailure {
+                XCTAssertEqual(failure.outcome, .partiallySucceeded)
+                guard case BridgeError.managerFailure(let code, _) = failure.cause else { return XCTFail("Missing stale identity") }
+                XCTAssertEqual(code, "plan-stale")
+            }
+            XCTAssertEqual(try Data(contentsOf: source), Data("replacement".utf8))
+        }
+    }
+
+    func testTidyRejectsReplacedParentContainingHardLinkToConfirmedCompdump() async throws {
+        let fixture = try ShellManagerFixture(validateSyntax: { config, _ in
+            let home = config.deletingLastPathComponent()
+            let parent = home.appending(path: ".zsh")
+            let saved = home.appending(path: "saved-zsh")
+            try FileManager.default.moveItem(at: parent, to: saved)
+            try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+            try FileManager.default.linkItem(at: saved.appending(path: "zcompdump"), to: parent.appending(path: "zcompdump"))
+            return 0
+        })
+        defer { fixture.remove() }
+        let parent = fixture.homeDirectory.appending(path: ".zsh")
+        try FileManager.default.createDirectory(at: parent, withIntermediateDirectories: false)
+        let source = parent.appending(path: "zcompdump")
+        let contents = Data("confirmed".utf8)
+        try contents.write(to: source)
+        let plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        do {
+            _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+            XCTFail("Changing the parent must invalidate the confirmed compdump")
+        } catch let failure as ShellExecutionFailure {
+            guard case BridgeError.managerFailure(let code, _) = failure.cause else { return XCTFail("Missing stale identity") }
+            XCTAssertEqual(code, "plan-stale")
+        }
+        XCTAssertEqual(try Data(contentsOf: source), contents)
+    }
+
+    func testTidyRejectsSymlinkedCompdumpParentEvenWhenFileIdentityMatches() async throws {
+        let fixture = try ShellManagerFixture(validateSyntax: { config, _ in
+            let home = config.deletingLastPathComponent()
+            let original = home.appending(path: ".zsh")
+            let moved = home.appending(path: "saved-zsh")
+            try FileManager.default.moveItem(at: original, to: moved)
+            try FileManager.default.createSymbolicLink(at: original, withDestinationURL: moved)
+            return 0
+        })
+        defer { fixture.remove() }
+        let directory = fixture.homeDirectory.appending(path: ".zsh")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: false)
+        let source = directory.appending(path: ".zcompdump-test")
+        try Data("confirmed".utf8).write(to: source)
+        let plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        do {
+            _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+            XCTFail("A symlinked parent must block deletion")
+        } catch let failure as ShellExecutionFailure {
+            XCTAssertEqual(failure.outcome, .partiallySucceeded)
+        }
+        XCTAssertEqual(try Data(contentsOf: source), Data("confirmed".utf8))
+    }
+
+    func testAbandonedTidyPreviewsEvictOldestConfirmation() async throws {
+        let fixture = try ShellManagerFixture()
+        defer { fixture.remove() }
+        let request = ShellActionRequest(action: .tidy, subject: "zsh-files")
+        let oldest = try await fixture.client.plan(request, managerDirectory: fixture.managerDirectory)
+        var newest = oldest
+        for _ in 0..<16 {
+            newest = try await fixture.client.plan(request, managerDirectory: fixture.managerDirectory)
+        }
+        do {
+            _ = try await fixture.client.execute(oldest, managerDirectory: fixture.managerDirectory)
+            XCTFail("Abandoned previews must be bounded")
+        } catch BridgeError.managerFailure(let code, _) {
+            XCTAssertEqual(code, "plan-stale")
+        }
+        let operation = try await fixture.client.execute(newest, managerDirectory: fixture.managerDirectory)
+        XCTAssertEqual(operation.exitCode, 0)
+    }
+
+    func testExpiredTidyPlanReleasesConfirmationBeforeReturningError() async throws {
+        let fixture = try ShellManagerFixture()
+        defer { fixture.remove() }
+        let original = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
+        let expired = ShellActionPlan(id: original.id, request: original.request, payload: original.payload,
+                                      generatedAt: Date().addingTimeInterval(-301))
+        for (plan, expectedCode) in [(expired, "plan-expired"), (original, "plan-stale")] {
+            do {
+                _ = try await fixture.client.execute(plan, managerDirectory: fixture.managerDirectory)
+                XCTFail("An expired confirmation must be discarded")
+            } catch BridgeError.managerFailure(let code, _) {
+                XCTAssertEqual(code, expectedCode)
+            }
+        }
     }
 
     func testTidyBlocksSymlinkedZshenvAndRejectsSymlinkCandidate() async throws {
@@ -370,6 +626,10 @@ final class ShellManagerClientTests: XCTestCase {
             XCTAssertEqual(code, "tidy-unsafe-destination")
         }
 
+        let originalZshenv = Data("# user environment\n".utf8)
+        try originalZshenv.write(to: fixture.homeDirectory.appending(path: ".zshenv"))
+        let originalZshrc = Data("export ZSH_COMPDUMP=old\n".utf8)
+        try originalZshrc.write(to: fixture.zshrcURL)
         var plan = try await fixture.client.plan(.init(action: .tidy, subject: "zsh-files"), managerDirectory: fixture.managerDirectory)
         plan.tidyCacheDirectory = "~/custom/zsh-cache"
         plan.tidyBackupDirectory = "~/custom/zsh-backups"
@@ -380,6 +640,12 @@ final class ShellManagerClientTests: XCTestCase {
         XCTAssertTrue(zshenv.contains("export ZSH_COMPDUMP=\"$HOME/custom/zsh-cache/.zcompdump-$HOST\""))
         XCTAssertFalse(FileManager.default.fileExists(atPath: backupSource.path))
         XCTAssertTrue(FileManager.default.fileExists(atPath: fixture.homeDirectory.appending(path: "custom/zsh-backups/.zshrc.backup-20260101").path))
+        let backups = try FileManager.default.contentsOfDirectory(at: fixture.homeDirectory.appending(path: "custom/zsh-backups"),
+                                                                  includingPropertiesForKeys: nil)
+        let savedContents = try backups.map { try Data(contentsOf: $0) }
+        XCTAssertTrue(savedContents.contains(originalZshenv))
+        XCTAssertTrue(savedContents.contains(originalZshrc))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.homeDirectory.appending(path: ".zsh/backups").path))
     }
 
     // MARK: - Plugin Staging Security Boundaries

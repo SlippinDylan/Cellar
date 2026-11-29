@@ -59,6 +59,7 @@ actor ShellManagerClient {
     }
 
     func plan(_ request: ShellActionRequest, managerDirectory: URL) async throws -> ShellActionPlan {
+        pruneTidyConfirmations()
         if request.action == .installPlugin {
             guard let url = TerminalPluginSource.repository(request.subject), url.absoluteString == request.subject else {
                 throw BridgeError.managerFailure(code: "invalid-plugin-url", detail: nil)
@@ -79,15 +80,18 @@ actor ShellManagerClient {
             _ = try Self.applyZshrcUpdate(contents, request: request)
         }
         if plan.canExecute, request.action == .tidy {
-            let discovery = try discoverTidyCandidates()
+            let discovery = try discoverTidyCandidates(backupDirectory: backupDirectoryURL)
             let zshenvFile = try readOptionalConfigurationFile(at: zshenvURL, symlinkCode: "zshenv-is-symlink")
             let zshrcFile = try readOptionalConfigurationFile(at: zshrcURL, symlinkCode: "zshrc-not-regular-file")
             if let zshenvFile { _ = try Self.updatedZshenvForTidy(zshenvFile.contents) }
             if let zshrcFile { _ = try Self.cleanedZshrcForTidy(zshrcFile.contents) }
             plan.candidates = discovery.allPaths
+            if tidyConfirmations.count >= 16, let oldest = tidyConfirmations.min(by: { $0.value.generatedAt < $1.value.generatedAt }) {
+                tidyConfirmations.removeValue(forKey: oldest.key)
+            }
             tidyConfirmations[plan.id] = TidyConfirmation(
-                staleCompdumps: discovery.staleCompdumps,
-                backupFiles: discovery.backupFiles,
+                generatedAt: plan.generatedAt,
+                discovery: discovery,
                 zshenv: zshenvFile,
                 zshrc: zshrcFile
             )
@@ -177,7 +181,13 @@ actor ShellManagerClient {
         }
     }
 
+    private func pruneTidyConfirmations() {
+        let cutoff = Date().addingTimeInterval(-300)
+        tidyConfirmations = tidyConfirmations.filter { $0.value.generatedAt >= cutoff }
+    }
+
     func execute(_ plan: ShellActionPlan, managerDirectory: URL) async throws -> ShellOperationResult {
+        pruneTidyConfirmations()
         guard plan.canExecute else {
             throw BridgeError.managerFailure(
                 code: plan.payload.blockedReason.isEmpty ? "plan-not-executable" : plan.payload.blockedReason,
@@ -185,6 +195,7 @@ actor ShellManagerClient {
             )
         }
         guard Date().timeIntervalSince(plan.generatedAt) <= 300 else {
+            tidyConfirmations.removeValue(forKey: plan.id)
             throw BridgeError.managerFailure(code: "plan-expired", detail: "Shell action plan has expired")
         }
         switch plan.request.action {
@@ -220,7 +231,7 @@ actor ShellManagerClient {
         }
         let original = try ShellConfigurationFile.read(at: zshrcURL)
         let updated = try Self.applyZshrcUpdate(original.contents, request: plan.request)
-        let backupURL = try createBackup(of: original.contents, named: ".zshrc")
+        let backupURL = try createBackup(of: original.contents, named: ".zshrc", in: backupDirectoryURL)
         try writeRegularFile(updated, to: zshrcURL, replacing: original)
         let written = try ShellConfigurationFile.read(at: zshrcURL)
         do {
@@ -245,11 +256,19 @@ actor ShellManagerClient {
         let targetCache = try Self.resolveUserHomeDirectoryInput(plan.tidyCacheDirectory, homeURL: homeURL)
         let targetBackup = try Self.resolveUserHomeDirectoryInput(plan.tidyBackupDirectory, homeURL: homeURL)
 
-        let currentDiscovery = try discoverTidyCandidates()
+        let excludedBackups = Set(confirmation.discovery.backupFiles.map(\.url))
+            .subtracting(confirmation.discovery.movableBackups.map(\.url))
+        let currentDiscovery = try discoverTidyCandidates(backupDirectory: targetBackup.url, ignoredBackups: excludedBackups)
+        if let collision = confirmation.discovery.movableBackups.first(where: { currentDiscovery.collisions.contains($0.url.lastPathComponent) }) {
+            throw BridgeError.managerFailure(code: "tidy-backup-collision", detail: targetBackup.url.appending(path: collision.url.lastPathComponent).path)
+        }
         let currentZshenv = try readOptionalConfigurationFile(at: zshenvURL, symlinkCode: "zshenv-is-symlink")
         let currentZshrc = try readOptionalConfigurationFile(at: zshrcURL, symlinkCode: "zshrc-not-regular-file")
-        guard currentDiscovery.staleCompdumps == confirmation.staleCompdumps,
-              currentDiscovery.backupFiles == confirmation.backupFiles,
+        let previewBackupPaths = Set(confirmation.discovery.backupFiles.map(\.url))
+        let currentBackups = Set(currentDiscovery.backupFiles)
+        guard currentDiscovery.staleCompdumps == confirmation.discovery.staleCompdumps,
+              confirmation.discovery.movableBackups.allSatisfy(currentBackups.contains),
+              currentBackups.allSatisfy({ previewBackupPaths.contains($0.url) }),
               filesMatch(confirmation.zshenv, currentZshenv),
               filesMatch(confirmation.zshrc, currentZshrc) else {
             throw BridgeError.managerFailure(code: "plan-stale", detail: nil)
@@ -264,22 +283,33 @@ actor ShellManagerClient {
         // 1. Keep ZSH_COMPDUMP in ~/.zshenv pointing at the validated cache directory.
         let updatedZshenv = try Self.updatedZshenvForTidy(currentZshenv?.contents, cacheRelativePath: targetCache.relativeSubpath)
         if currentZshenv?.contents != updatedZshenv {
+            let written: ShellConfigurationFile
             if let currentZshenv {
-                let saved = try createBackup(of: currentZshenv.contents, named: ".zshenv")
+                let saved = try createBackup(of: currentZshenv.contents, named: ".zshenv", in: targetBackup.url)
                 backupPath = saved.path
                 try writeRegularFile(updatedZshenv, to: zshenvURL, replacing: currentZshenv)
+                written = try ShellConfigurationFile.read(at: zshenvURL)
             } else {
-                try createNewRegularFile(updatedZshenv, at: zshenvURL)
+                written = try createNewRegularFile(updatedZshenv, at: zshenvURL)
             }
-            let written = try ShellConfigurationFile.read(at: zshenvURL)
             do {
                 try await validateZshSyntax(at: zshenvURL, directory: managerDirectory)
+                try Task.checkCancellation()
                 changedPaths.append(zshenvURL.path)
             } catch {
                 if let currentZshenv {
                     try currentZshenv.restore(at: zshenvURL, replacing: written.contents, matching: written)
                 } else {
-                    try? FileManager.default.removeItem(at: zshenvURL)
+                    do {
+                        try removeCreatedZshenv(matching: written)
+                    } catch let rollbackError {
+                        let detail = [
+                            String(localized: "Rollback did not remove the new .zshenv."),
+                            error.localizedDescription,
+                            rollbackError.localizedDescription
+                        ].joined(separator: "\n")
+                        throw BridgeError.managerFailure(code: "shell-rollback-removal-failed", detail: detail)
+                    }
                 }
                 let detail = [String(localized: "Shell syntax validation failed. The previous configuration was restored."), error.localizedDescription].joined(separator: "\n")
                 throw BridgeError.managerFailure(code: "shell-syntax-restored", detail: detail)
@@ -291,7 +321,7 @@ actor ShellManagerClient {
             let cleanedZshrc = try Self.cleanedZshrcForTidy(currentZshrc.contents)
             if cleanedZshrc != currentZshrc.contents {
                 do {
-                    let saved = try createBackup(of: currentZshrc.contents, named: ".zshrc")
+                    let saved = try createBackup(of: currentZshrc.contents, named: ".zshrc", in: targetBackup.url)
                     backupPath = saved.path
                     try writeRegularFile(cleanedZshrc, to: zshrcURL, replacing: currentZshrc)
                     let written = try ShellConfigurationFile.read(at: zshrcURL)
@@ -323,13 +353,11 @@ actor ShellManagerClient {
         }
 
         // 3. Remove stale completion dump files in old locations (rebuilt automatically by zsh).
-        for path in confirmation.staleCompdumps {
+        for candidate in confirmation.discovery.staleCompdumps {
             do {
                 try Task.checkCancellation()
-                let fileURL = URL(filePath: path)
-                try requireRegularFile(at: fileURL, code: "tidy-nonregular-candidate")
-                try FileManager.default.removeItem(at: fileURL)
-                changedPaths.append(path)
+                try removeRegularFile(candidate)
+                changedPaths.append(candidate.url.path)
             } catch {
                 throw ShellExecutionFailure(
                     operation: nil,
@@ -341,16 +369,11 @@ actor ShellManagerClient {
         }
 
         // 4. Move historical backups into the validated backup directory (rechecking ancestors right before move).
-        for path in confirmation.backupFiles {
+        for candidate in confirmation.discovery.movableBackups {
             do {
                 try Task.checkCancellation()
-                try ensureDirectory(targetBackup.url)
-                let sourceURL = URL(filePath: path)
-                try requireRegularFile(at: sourceURL, code: "tidy-nonregular-candidate")
-                let destinationURL = targetBackup.url.appending(path: sourceURL.lastPathComponent)
-                if pathExistsNoFollow(at: destinationURL) { continue }
-                try FileManager.default.moveItem(at: sourceURL, to: destinationURL)
-                changedPaths.append(destinationURL.path)
+                let destination = try moveBackup(candidate, to: targetBackup.url)
+                changedPaths.append(destination.path)
             } catch {
                 throw ShellExecutionFailure(
                     operation: nil,
@@ -448,8 +471,8 @@ actor ShellManagerClient {
 }
 
 private struct TidyConfirmation {
-    let staleCompdumps: [String]
-    let backupFiles: [String]
+    let generatedAt: Date
+    let discovery: TidyDiscovery
     let zshenv: ShellConfigurationFile?
     let zshrc: ShellConfigurationFile?
 }

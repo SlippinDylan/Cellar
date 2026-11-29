@@ -246,11 +246,56 @@ extension ShellManagerClient {
         }
     }
 
-    func requireRegularFile(at url: URL, code: String) throws {
-        var metadata = stat()
-        guard lstat(url.path, &metadata) == 0, metadata.st_mode & S_IFMT == S_IFREG else {
-            throw BridgeError.managerFailure(code: code, detail: nil)
+    // Pin the directory used by the mutation and reject links at every step below HOME.
+    private func openTidyDirectory(_ url: URL) throws -> Int32 {
+        let components = url.pathComponents
+        guard let home = [homeURL.pathComponents, homeURL.standardizedFileURL.pathComponents]
+            .first(where: { components.starts(with: $0) }) else {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: url.path)
         }
+        let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
+        var fd = open(homeURL.path, flags)
+        guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        for component in components.dropFirst(home.count) {
+            let child = openat(fd, component, flags)
+            let code = errno
+            close(fd)
+            guard child >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
+            var directory = stat()
+            guard fstat(child, &directory) == 0, directory.st_uid == getuid(), directory.st_mode & 0o022 == 0 else {
+                close(child)
+                throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: url.path)
+            }
+            fd = child
+        }
+        return fd
+    }
+
+    func removeRegularFile(_ candidate: TidyCandidate) throws {
+        let parent = try openTidyDirectory(candidate.url.deletingLastPathComponent())
+        defer { close(parent) }
+        // Stage by exclusive rename so a replacement racing the check is never unlinked.
+        let staged = ".cellar-tidy-" + UUID().uuidString
+        try candidate.rename(from: parent, to: parent, named: staged)
+        guard unlinkat(parent, staged, 0) == 0 else {
+            let error = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            try candidate.restore(from: parent, named: staged, to: parent)
+            throw error
+        }
+    }
+
+    func moveBackup(_ candidate: TidyCandidate, to directory: URL) throws -> URL {
+        let parent = try openTidyDirectory(candidate.url.deletingLastPathComponent())
+        defer { close(parent) }
+        let target = try openTidyDirectory(directory)
+        defer { close(target) }
+        let name = candidate.url.lastPathComponent
+        do {
+            try candidate.rename(from: parent, to: target, named: name)
+        } catch let error as POSIXError where error.code == .EEXIST {
+            throw BridgeError.managerFailure(code: "tidy-backup-collision", detail: directory.appending(path: name).path)
+        }
+        return directory.appending(path: name)
     }
 
     func pathExistsNoFollow(at url: URL) -> Bool {
@@ -296,19 +341,19 @@ extension ShellManagerClient {
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
     }
 
-    func createBackup(of contents: Data, named prefix: String) throws -> URL {
-        try ensureDirectory(backupDirectoryURL)
+    func createBackup(of contents: Data, named prefix: String, in directory: URL) throws -> URL {
+        try ensureDirectory(directory)
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let baseName = "\(prefix).backup-\(formatter.string(from: Date()))"
-        var candidate = backupDirectoryURL.appending(path: baseName)
+        var candidate = directory.appending(path: baseName)
         var suffix = 1
         while pathExistsNoFollow(at: candidate) {
-            candidate = backupDirectoryURL.appending(path: "\(baseName)-\(suffix)")
+            candidate = directory.appending(path: "\(baseName)-\(suffix)")
             suffix += 1
         }
-        try contents.write(to: candidate, options: .atomic)
+        try contents.write(to: candidate, options: .withoutOverwriting)
         return candidate
     }
 
@@ -316,7 +361,7 @@ extension ShellManagerClient {
         try expected.replacingContents(data).restore(at: url, replacing: expected.contents, matching: expected)
     }
 
-    func createNewRegularFile(_ data: Data, at url: URL) throws {
+    func createNewRegularFile(_ data: Data, at url: URL) throws -> ShellConfigurationFile {
         let fd = open(url.path, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o644)
         guard fd >= 0 else {
             throw BridgeError.managerFailure(code: "shell-restore-state-changed", detail: nil)
@@ -324,6 +369,42 @@ extension ShellManagerClient {
         defer { close(fd) }
         let handle = FileHandle(fileDescriptor: fd, closeOnDealloc: false)
         try handle.write(contentsOf: data)
+        var metadata = stat()
+        guard fstat(fd, &metadata) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return ShellConfigurationFile(contents: data, metadata: metadata)
+    }
+
+    func removeCreatedZshenv(matching written: ShellConfigurationFile) throws {
+        let url = zshenvURL
+        guard let current = try readOptionalConfigurationFile(at: url, symlinkCode: "zshenv-is-symlink") else { return }
+        guard written.matches(current) else {
+            throw BridgeError.managerFailure(code: "shell-restore-state-changed", detail: nil)
+        }
+        // A replacement can arrive after the path check. Move the entry aside and
+        // verify what actually moved before unlinking it.
+        let staged = url.deletingLastPathComponent().appending(path: ".zshenv.rollback-\(UUID().uuidString)")
+        guard renamex_np(url.path, staged.path, UInt32(RENAME_EXCL)) == 0 else {
+            if errno == ENOENT { return }
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        do {
+            guard written.matches(try ShellConfigurationFile.read(at: staged)) else {
+                throw BridgeError.managerFailure(code: "shell-restore-state-changed", detail: nil)
+            }
+            guard unlink(staged.path) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        } catch {
+            guard renamex_np(staged.path, url.path, UInt32(RENAME_EXCL)) == 0 else {
+                let restoreError = POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                throw BridgeError.managerFailure(code: "shell-restore-state-changed",
+                                                 detail: "\(staged.path)\n\(error.localizedDescription)\n\(restoreError.localizedDescription)")
+            }
+            throw error
+        }
+        var metadata = stat()
+        if lstat(url.path, &metadata) == 0 {
+            throw BridgeError.managerFailure(code: "shell-restore-state-changed", detail: nil)
+        }
+        guard errno == ENOENT else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
     }
 
     func validateZshSyntax(at fileURL: URL, directory: URL) async throws {
@@ -334,8 +415,8 @@ extension ShellManagerClient {
         }
     }
 
-    func discoverTidyCandidates() throws -> TidyDiscovery {
-        for directory in [zshDirectoryURL, backupDirectoryURL, homeURL.appending(path: ".cache"), cacheDirectoryURL] {
+    func discoverTidyCandidates(backupDirectory: URL, ignoredBackups: Set<URL> = []) throws -> TidyDiscovery {
+        for directory in [zshDirectoryURL, backupDirectory, homeURL.appending(path: ".cache"), cacheDirectoryURL] {
             var metadata = stat()
             if lstat(directory.path, &metadata) == 0 {
                 guard metadata.st_mode & S_IFMT == S_IFDIR else {
@@ -346,20 +427,23 @@ extension ShellManagerClient {
             }
         }
 
-        var staleCompdumps: [String] = []
-        var backupFiles: [String] = []
+        var staleCompdumps: [TidyCandidate] = []
+        var backupFiles: [TidyCandidate] = []
+        var collisions = Set<String>()
 
         for file in try FileManager.default.contentsOfDirectory(at: homeURL, includingPropertiesForKeys: nil) {
             let name = file.lastPathComponent
             if name.hasPrefix(".zcompdump") {
-                try requireRegularFile(at: file, code: "tidy-nonregular-candidate")
-                staleCompdumps.append(file.path)
+                staleCompdumps.append(try TidyCandidate(url: homeURL.appending(component: name), openParent: openTidyDirectory))
             } else if name.hasPrefix(".zshrc.backup-") || name.hasPrefix(".zshrc.backup.")
                 || name == ".zprofile.bak" || name.hasPrefix(".zprofile.backup-") || name.hasPrefix(".zprofile.backup.") {
-                try requireRegularFile(at: file, code: "tidy-nonregular-candidate")
-                let target = backupDirectoryURL.appending(path: name)
-                if !pathExistsNoFollow(at: target) {
-                    backupFiles.append(file.path)
+                let candidateURL = homeURL.appending(component: name)
+                if ignoredBackups.contains(candidateURL) { continue }
+                let candidate = try TidyCandidate(url: candidateURL, openParent: openTidyDirectory)
+                let target = backupDirectory.appending(path: name)
+                backupFiles.append(candidate)
+                if pathExistsNoFollow(at: target) {
+                    collisions.insert(name)
                 }
             }
         }
@@ -368,15 +452,15 @@ extension ShellManagerClient {
             for file in try FileManager.default.contentsOfDirectory(at: zshDirectoryURL, includingPropertiesForKeys: nil) {
                 let name = file.lastPathComponent
                 if name.hasPrefix("zcompdump") || name.hasPrefix(".zcompdump") {
-                    try requireRegularFile(at: file, code: "tidy-nonregular-candidate")
-                    staleCompdumps.append(file.path)
+                    staleCompdumps.append(try TidyCandidate(url: zshDirectoryURL.appending(component: name), openParent: openTidyDirectory))
                 }
             }
         }
 
         return TidyDiscovery(
-            staleCompdumps: staleCompdumps.sorted(),
-            backupFiles: backupFiles.sorted()
+            staleCompdumps: staleCompdumps.sorted { $0.url.path < $1.url.path },
+            backupFiles: backupFiles.sorted { $0.url.path < $1.url.path },
+            collisions: collisions
         )
     }
 
@@ -446,9 +530,77 @@ extension ShellManagerClient {
 }
 
 struct TidyDiscovery {
-    let staleCompdumps: [String]
-    let backupFiles: [String]
-    var allPaths: [String] { staleCompdumps + backupFiles }
+    let staleCompdumps: [TidyCandidate]
+    let backupFiles: [TidyCandidate]
+    let collisions: Set<String>
+    var movableBackups: [TidyCandidate] { backupFiles.filter { !collisions.contains($0.url.lastPathComponent) } }
+    var allPaths: [String] { (staleCompdumps + movableBackups).map { $0.url.path } }
+}
+
+struct TidyCandidate: Hashable {
+    let url: URL
+    private let device: dev_t
+    private let inode: ino_t
+
+    private let parentDevice: dev_t
+    private let parentInode: ino_t
+
+    init(url: URL, openParent: (URL) throws -> Int32) throws {
+        let parent = try openParent(url.deletingLastPathComponent())
+        defer { close(parent) }
+        var directory = stat()
+        guard fstat(parent, &directory) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        var metadata = stat()
+        guard fstatat(parent, url.lastPathComponent, &metadata, AT_SYMLINK_NOFOLLOW) == 0,
+              metadata.st_mode & S_IFMT == S_IFREG else {
+            throw BridgeError.managerFailure(code: "tidy-nonregular-candidate", detail: url.path)
+        }
+        parentDevice = directory.st_dev
+        parentInode = directory.st_ino
+        self.url = url
+        device = metadata.st_dev
+        inode = metadata.st_ino
+    }
+
+    private func verify(in directory: Int32, named name: String) throws {
+        var parent = stat()
+        guard fstat(directory, &parent) == 0, parent.st_dev == parentDevice, parent.st_ino == parentInode else {
+            throw BridgeError.managerFailure(code: "plan-stale", detail: url.path)
+        }
+        try verifyFile(in: directory, named: name)
+    }
+
+    private func verifyFile(in directory: Int32, named name: String) throws {
+        var metadata = stat()
+        guard fstatat(directory, name, &metadata, AT_SYMLINK_NOFOLLOW) == 0,
+              metadata.st_mode & S_IFMT == S_IFREG, metadata.st_dev == device, metadata.st_ino == inode else {
+            throw BridgeError.managerFailure(code: "plan-stale", detail: url.path)
+        }
+    }
+
+    fileprivate func rename(from source: Int32, to target: Int32, named name: String) throws {
+        try verify(in: source, named: url.lastPathComponent)
+        guard renameatx_np(source, url.lastPathComponent, target, name, UInt32(RENAME_EXCL)) == 0 else {
+            throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+        }
+        do {
+            if source == target {
+                try verify(in: target, named: name)
+            } else {
+                // A moved backup now belongs to the pinned destination directory.
+                try verifyFile(in: target, named: name)
+            }
+        } catch {
+            try restore(from: target, named: name, to: source)
+            throw error
+        }
+    }
+
+    fileprivate func restore(from target: Int32, named name: String, to source: Int32) throws {
+        guard renameatx_np(target, name, source, url.lastPathComponent, UInt32(RENAME_EXCL)) == 0 else {
+            throw BridgeError.managerFailure(code: "shell-restore-state-changed", detail: name)
+        }
+    }
 }
 
 private extension String {

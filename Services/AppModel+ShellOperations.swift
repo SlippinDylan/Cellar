@@ -76,8 +76,9 @@ extension AppModel {
         } catch {
             let evidence = error as? ShellExecutionFailure
             let outcome = evidence?.outcome ?? (error is CancellationError ? .cancelled : ActivityStatus.failed)
-            let reason = outcome == .unknown ? ActivityItemReason.stateUnavailable : ActivityItemReason(error: evidence?.cause ?? error)
-            shellOperationError = String(localized: reason.message)
+            let cause = evidence?.cause ?? error
+            let reason = outcome == .unknown ? ActivityItemReason.stateUnavailable : ActivityItemReason(error: cause)
+            shellOperationError = shellFailureMessage(cause) ?? String(localized: reason.message)
             let refresh = Task { try await service.loadShell(snapshot: managers) }
             var refreshedShell: ShellStatus?
             var refreshError: String?
@@ -96,6 +97,19 @@ extension AppModel {
             let diagnostic = [evidence?.diagnosticDetail ?? error.localizedDescription, refreshError ?? ""].joined(separator: "\n")
             recordDiagnostic(id: operationID, detail: diagnostic)
             recordShellSummary(plan, id: operationID, status: outcome, reason: reason)
+        }
+    }
+
+    private func shellFailureMessage(_ error: Error) -> String? {
+        switch error {
+        case BridgeError.managerFailure("shell-rollback-removal-failed", _):
+            return String(localized: "Rollback did not remove the new .zshenv.")
+        case BridgeError.managerFailure("tidy-backup-collision", let detail):
+            let message = String(localized: "A backup file with the same name already exists in the destination directory.")
+            guard let detail, !detail.isEmpty else { return message }
+            return message + "\n" + detail
+        default:
+            return nil
         }
     }
 

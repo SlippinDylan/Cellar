@@ -33,7 +33,8 @@ final class ApplicationLanguageTests: XCTestCase {
                                          environmentResolver: resolver)
         let model = AppModel(service: service, operationStore: store)
         let settings = SettingsView(model: model,
-                                    relaunchController: relaunch)
+                                    relaunchController: relaunch,
+                                    updateController: ApplicationUpdateController(updaterEnabled: false))
         XCTAssertTrue(settings.model === model)
         XCTAssertTrue(settings.operationStore === model.operationStore)
         XCTAssertFalse(FileManager.default.fileExists(atPath: root.path))

@@ -17,7 +17,7 @@
 | Discover | 有界的 Homebrew/npm 搜索，以及单项和单 provider/type 批量安装 |
 | 软件更新 | 位于 Library；当前类型、状态和搜索共同决定批量范围；npm ahead/unknown 不降级 |
 | 环境 | 终端、Brew Tap（Homebrew Tap）、npm 软件源、Node.js 四个独立页面；全局 Node/nvm 管理与 Zsh tidy，操作附近只保留必要上下文 |
-| 维护 | Homebrew 状态检查、npm 缓存校验与五类已有受限清理；保留确认、复验和实际结果 |
+| 维护 | Homebrew 状态检查与缓存清理（先预演并展示占用大小）、npm 缓存校验与四类已有受限清理；保留确认、复验和实际结果 |
 | Settings | 通用提供语言与日志偏好；环境信息集中展示 Cellar 识别和使用的已有环境详情 |
 | About | 独立侧栏入口；128 点图标、名称、版本、检查更新与 Studio 版权署名 |
 | Operations | 全局写任务互斥、顺序批量、取消、部分完成、post-refresh 和退出保护 |
@@ -32,7 +32,7 @@
 
 ## 明确不包含
 
-- Homebrew cleanup、自动删除孤儿依赖、Cellar 自行删除 Cask artifact 或残留。
+- 自动删除孤儿依赖、Cellar 自行删除非确认计划内的 Cask 残留。
 - Cellar 自有 `sudo`、Privileged Helper、密码收集或绕过系统 Installer/授权。
 - npm 项目依赖、混合 Node 环境的“全局包”视图、自定义 `NVM_DIR`、asdf、fnm 或 Volta。
 - 修改 `.zprofile` 正文、`chsh`、删除 Oh My Zsh、任意 Shell 命令或任意 Git URL。

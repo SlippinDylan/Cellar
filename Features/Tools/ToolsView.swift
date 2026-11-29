@@ -2,9 +2,10 @@ import SwiftUI
 
 struct ToolsView: View {
     @ObservedObject var model: AppModel
+    var category: ToolsCategory = .terminal
     var body: some View {
         Group {
-            switch model.selectedToolsCategory {
+            switch category {
             case .runtime: RuntimeToolsView(model: model)
                 .modifier(ProviderTaskPresentation(model: model, surface: .tools))
             case .terminal: TerminalSettingsView(model: model)

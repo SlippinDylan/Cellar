@@ -3,11 +3,35 @@ import SwiftUI
 struct ShellTaskConfirmation: View {
     let plan: ShellActionPlan
     let cancel: () -> Void
-    let confirm: () async -> String?
+    let confirm: (_ tidyCacheDirectory: String, _ tidyBackupDirectory: String) async -> String?
 
+    @State private var tidyCacheDirectory: String
+    @State private var tidyBackupDirectory: String
     @State private var isRunning = false
     @State private var hasFinished = false
     @State private var errorMessage: String?
+
+    init(
+        plan: ShellActionPlan,
+        cancel: @escaping () -> Void,
+        confirm: @escaping (_ tidyCacheDirectory: String, _ tidyBackupDirectory: String) async -> String?
+    ) {
+        self.plan = plan
+        self.cancel = cancel
+        self.confirm = confirm
+        _tidyCacheDirectory = State(initialValue: plan.tidyCacheDirectory)
+        _tidyBackupDirectory = State(initialValue: plan.tidyBackupDirectory)
+    }
+
+    init(
+        plan: ShellActionPlan,
+        cancel: @escaping () -> Void,
+        confirm: @escaping () async -> String?
+    ) {
+        self.init(plan: plan, cancel: cancel) { _, _ in
+            await confirm()
+        }
+    }
 
     var body: some View {
         MaintenanceModalFrame(
@@ -56,16 +80,35 @@ struct ShellTaskConfirmation: View {
                             .fixedSize(horizontal: false, vertical: true)
                             .textSelection(.enabled)
                     } else if plan.request.action == .tidy {
-                        Text("Store ZSH_COMPDUMP in ~/.zshenv (~/.cache/zsh), clean stale zcompdump caches, and move historical backups into \(targetPath).")
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                            .textSelection(.enabled)
-                        if !plan.candidates.isEmpty {
-                            MaintenanceDetailWell(maxHeight: 200) {
-                                VStack(alignment: .leading, spacing: 6) {
-                                    ForEach(plan.candidates, id: \.self) {
-                                        Text($0).font(.callout.monospaced()).textSelection(.enabled)
+                        SettingsTextField(
+                            title: "Completion Cache Directory",
+                            text: $tidyCacheDirectory,
+                            prompt: ShellActionPlan.defaultTidyCacheDirectory
+                        )
+                        SettingsTextField(
+                            title: "Backup Directory",
+                            text: $tidyBackupDirectory,
+                            prompt: ShellActionPlan.defaultTidyBackupDirectory
+                        )
+                        if !tidyInputsValid {
+                            Text("Use a directory path inside your home folder (~), without '..' or special shell characters.")
+                                .font(.caption)
+                                .foregroundStyle(.orange)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        MaintenanceDetailWell(maxHeight: 200) {
+                            VStack(alignment: .leading, spacing: 8) {
+                                Text("Store ZSH_COMPDUMP in ~/.zshenv (\(resolvedCacheDisplay)), clean stale zcompdump caches, and move historical backups into \(resolvedBackupDisplay).")
+                                    .font(.callout)
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                    .textSelection(.enabled)
+                                if !plan.candidates.isEmpty {
+                                    Divider()
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        ForEach(plan.candidates, id: \.self) {
+                                            Text($0).font(.callout.monospaced()).textSelection(.enabled)
+                                        }
                                     }
                                 }
                             }
@@ -102,23 +145,55 @@ struct ShellTaskConfirmation: View {
                     .buttonStyle(.glassProminent)
                     .tint(.blue)
                     .keyboardShortcut(.defaultAction)
+            } else if !plan.canExecute {
+                Button("OK", action: cancel)
+                    .buttonStyle(.glassProminent)
+                    .tint(.blue)
+                    .keyboardShortcut(.defaultAction)
             } else {
                 Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
                 Button {
                     guard !isRunning else { return }
                     isRunning = true
+                    let cacheDirectory = trimmedCacheDirectory
+                    let backupDirectory = trimmedBackupDirectory
                     Task {
-                        errorMessage = await confirm()
+                        errorMessage = await confirm(cacheDirectory, backupDirectory)
                         isRunning = false
                         hasFinished = true
                     }
                 } label: { Text(title) }
                     .buttonStyle(.glassProminent)
                     .tint(.blue)
-                    .disabled(!plan.canExecute)
+                    .disabled(!canConfirm)
             }
         }
         .interactiveDismissDisabled(isRunning)
+    }
+
+    private var trimmedCacheDirectory: String {
+        tidyCacheDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var trimmedBackupDirectory: String {
+        tidyBackupDirectory.trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
+    private var tidyInputsValid: Bool {
+        ShellManagerClient.validTidyDirectoryInput(trimmedCacheDirectory)
+            && ShellManagerClient.validTidyDirectoryInput(trimmedBackupDirectory)
+    }
+
+    private var resolvedCacheDisplay: String {
+        trimmedCacheDirectory.isEmpty ? ShellActionPlan.defaultTidyCacheDirectory : trimmedCacheDirectory
+    }
+
+    private var resolvedBackupDisplay: String {
+        trimmedBackupDirectory.isEmpty ? ShellActionPlan.defaultTidyBackupDirectory : trimmedBackupDirectory
+    }
+
+    private var canConfirm: Bool {
+        plan.canExecute && (plan.request.action != .tidy || tidyInputsValid)
     }
 
     private var systemImage: String {

@@ -23,13 +23,7 @@ struct ProviderTaskPresentation: ViewModifier {
         .sheet(item: nodeConfirmation) { plan in
             NodeTaskConfirmation(plan: plan, cancel: { dismissNode() }, confirm: {
                 retainedNodePlan = plan
-                model.dismissNodeFeedback()
-                await model.executeNodePlan(confirmed: plan)
-                if let error = model.nodeOperationError { return error }
-                guard let result = model.nodeActionResult, result.plan.id == plan.id else {
-                    return String(localized: ActivityItemReason.stateUnavailable.message)
-                }
-                return result.operation.exitCode == 0 ? nil : String(localized: ActivityItemReason.providerFailure.message)
+                return await NodeTaskConfirmation.executeConfirmation(model: model, plan: plan)
             })
             .onAppear { model.beginModalPresentation() }
             .onDisappear { model.endModalPresentation() }
@@ -50,10 +44,14 @@ struct ProviderTaskPresentation: ViewModifier {
             .onDisappear { model.endModalPresentation() }
         }
         .sheet(item: shellConfirmation) { plan in
-            ShellTaskConfirmation(plan: plan, cancel: { dismissShell() }, confirm: {
+            ShellTaskConfirmation(plan: plan, cancel: { dismissShell() }, confirm: { cacheDirectory, backupDirectory in
                 retainedShellPlan = plan
                 model.dismissShellFeedback()
-                await model.executeShellPlan(confirmed: plan)
+                await model.executeShellPlan(
+                    confirmed: plan,
+                    tidyCacheDirectory: cacheDirectory,
+                    tidyBackupDirectory: backupDirectory
+                )
                 if let error = model.shellOperationError { return error }
                 guard let result = model.shellActionResult, result.plan.id == plan.id else {
                     return String(localized: ActivityItemReason.stateUnavailable.message)
@@ -127,10 +125,7 @@ struct ProviderTaskPresentation: ViewModifier {
         guard let plan = model.nodePlan else { return nil }
         let target: ProviderTaskSurface
         switch plan.request.action {
-        case .installNode, .useNode: return nil
-        case .cleanup:
-            guard plan.request.subject != NodeMaintenanceAction.verify.rawValue else { return nil }
-            target = .maintenance
+        case .installNode, .useNode, .cleanup: return nil
         default: target = plan.request.action.isRegistryConfiguration ? .npmSources : .tools
         }
         return surface == target ? plan : nil
@@ -140,7 +135,11 @@ struct ProviderTaskPresentation: ViewModifier {
         return plan
     }
     private var shellPlanForSurface: ShellActionPlan? {
-        guard let plan = model.shellPlan, surface == .terminal else { return nil }
-        return plan
+        guard let plan = model.shellPlan else { return nil }
+        let target: ProviderTaskSurface = switch plan.request.action {
+        case .installOhMyZsh, .tidy: .maintenance
+        default: .terminal
+        }
+        return surface == target ? plan : nil
     }
 }

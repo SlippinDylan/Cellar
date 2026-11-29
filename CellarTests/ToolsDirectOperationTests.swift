@@ -93,14 +93,14 @@ final class ToolsDirectOperationTests: XCTestCase {
         XCTAssertEqual(fixture.model.nvmInstalled, true)
     }
 
-    func testNodeConfirmationsBelongToTheirConfigurationOrMaintenanceSurface() throws {
+    func testNodeConfirmationsBelongToTheirConfigurationOrMaintenanceSurface() async throws {
         let model = AppModel.live()
         let payload = try JSONDecoder().decode(NodeActionPlanPayload.self, from: Data(#"{"action":"cleanup","executeSupported":true,"executable":true}"#.utf8))
         let cases: [(NodeActionRequest, ProviderTaskSurface?)] = [
             (.init(action: .setRegistry, subject: "https://registry.example.test"), .npmSources),
             (.init(action: .setDefaultNode, subject: "v22.0.0"), .tools),
             (NodeMaintenanceAction.verify.request, nil),
-        ] + NodeMaintenanceAction.allCases.filter { $0 != .verify }.map { ($0.request, .maintenance) }
+        ] + NodeMaintenanceAction.allCases.filter { $0 != .verify }.map { ($0.request, nil) }
         for (request, expectedSurface) in cases {
             let plan = NodeActionPlan(id: UUID(), request: request, payload: payload, generatedAt: Date())
             model.nodePlan = plan
@@ -109,6 +109,11 @@ final class ToolsDirectOperationTests: XCTestCase {
                 XCTAssertEqual(binding.wrappedValue?.id, surface == expectedSurface ? plan.id : nil, request.subject)
             }
         }
+
+        // Verify shared confirmation verification fails closed if execution returns early without matching result.
+        let unexecuted = NodeActionPlan(id: UUID(), request: .init(action: .setRegistry, subject: "https://registry.example.test"), payload: payload, generatedAt: Date())
+        let message = await NodeTaskConfirmation.executeConfirmation(model: model, plan: unexecuted)
+        XCTAssertNotNil(message)
     }
 
     func testOldMaintenanceSheetDismissalCannotClearNewCleanupPlan() throws {
@@ -116,11 +121,9 @@ final class ToolsDirectOperationTests: XCTestCase {
         let payload = try JSONDecoder().decode(NodeActionPlanPayload.self, from: Data(#"{"action":"cleanup","executeSupported":true,"executable":true}"#.utf8))
         let old = NodeActionPlan(id: UUID(), request: NodeMaintenanceAction.npmCache.request, payload: payload, generatedAt: Date())
         model.nodePlan = old
-        let binding = ProviderTaskPresentation(model: model, surface: .maintenance).nodeConfirmation
-        XCTAssertEqual(binding.wrappedValue?.id, old.id)
-        let newer = NodeActionPlan(id: UUID(), request: NodeMaintenanceAction.oldNode.request, payload: payload, generatedAt: Date())
+        let newer = NodeActionPlan(id: UUID(), request: NodeMaintenanceAction.npmCache.request, payload: payload, generatedAt: Date())
         model.nodePlan = newer
-        binding.wrappedValue = nil
+        model.dismissNodePlan(confirmed: old)
         XCTAssertEqual(model.nodePlan?.id, newer.id)
     }
 
@@ -167,19 +170,19 @@ final class ToolsDirectOperationTests: XCTestCase {
         }
     }
 
-    func testRefreshUpdatesCatalogOnlyFromHomebrewSourcesAndStillRefreshesAfterFailure() async throws {
-        let cases: [(AppDestination, ToolsCategory)] = [
-            (.home, .homebrewSources), (.tools, .homebrewSources), (.tools, .npmSources),
-            (.tools, .terminal), (.tools, .runtime),
+    func testRefreshUpdatesCatalogOnlyFromHomebrewTapsSubpageAndStillRefreshesAfterFailure() async throws {
+        let cases: [(AppDestination, MaintenanceSubpage?)] = [
+            (.home, .homebrewTaps), (.environment, .homebrewTaps), (.maintenance, .homebrewTaps),
+            (.environment, .terminalThemes), (.environment, .terminalPlugins), (.environment, nil),
         ]
-        for (destination, category) in cases {
+        for (destination, subpage) in cases {
             let fixture = try ToolsDirectFixture()
             defer { fixture.remove() }
             fixture.model.homebrew = .init(executablePath: fixture.root.appending(path: "brew").path, version: "fixture", managerAvailable: true, snapshot: nil)
             fixture.model.selectedDestination = destination
-            fixture.model.selectedToolsCategory = category
+            fixture.model.maintenanceSubpage = subpage
             await fixture.model.performShellAction(.refresh)
-            XCTAssertEqual(try fixture.calls().contains("update|brew"), destination == .tools && category == .homebrewSources)
+            XCTAssertEqual(try fixture.calls().contains("update|brew"), destination == .environment && subpage == .homebrewTaps)
             XCTAssertNotNil(fixture.model.refreshedAt)
             XCTAssertFalse(fixture.model.operationStore.hasActiveOperations)
         }
@@ -212,9 +215,9 @@ final class ToolsDirectOperationTests: XCTestCase {
         let shellPayload = try JSONDecoder().decode(ShellActionPlanPayload.self, from: Data(#"{"action":"tidy","subject":"zsh-files","targetPath":"/fixture","requiresConfirmation":true,"executable":true,"blockedReason":"","planToken":"fixture","generatedAt":0}"#.utf8))
         let oldShell = ShellActionPlan(id: UUID(), request: .init(action: .tidy, subject: "zsh-files"), payload: shellPayload, generatedAt: Date())
         fixture.model.shellPlan = oldShell
-        let shellBinding = ProviderTaskPresentation(model: fixture.model, surface: .terminal).shellConfirmation
+        let shellBinding = ProviderTaskPresentation(model: fixture.model, surface: .maintenance).shellConfirmation
         XCTAssertEqual(shellBinding.wrappedValue?.id, oldShell.id)
-        XCTAssertNil(ProviderTaskPresentation(model: fixture.model, surface: .tools).shellConfirmation.wrappedValue)
+        XCTAssertNil(ProviderTaskPresentation(model: fixture.model, surface: .terminal).shellConfirmation.wrappedValue)
         XCTAssertNil(ProviderTaskPresentation(model: fixture.model, surface: .homebrewSources).shellConfirmation.wrappedValue)
         let newerShell = ShellActionPlan(id: UUID(), request: oldShell.request, payload: shellPayload, generatedAt: Date())
         fixture.model.shellPlan = newerShell

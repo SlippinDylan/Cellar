@@ -79,6 +79,11 @@ struct TapTaskConfirmation: View {
                     .buttonStyle(.glassProminent)
                     .tint(.blue)
                     .keyboardShortcut(.defaultAction)
+            } else if !plan.canExecute {
+                Button("OK", action: cancel)
+                    .buttonStyle(.glassProminent)
+                    .tint(.blue)
+                    .keyboardShortcut(.defaultAction)
             } else {
                 Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
                 Button(role: plan.action == .removeTap ? .destructive : nil) {

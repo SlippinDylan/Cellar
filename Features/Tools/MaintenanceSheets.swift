@@ -23,8 +23,7 @@ struct HomebrewHealthSheet: View {
             title: LocalizedStringResource("Homebrew Health"),
             systemImage: "stethoscope.circle.fill",
             tint: .orange,
-            width: 540,
-            showsFooter: !isChecking
+            width: 540
         ) {
             if isChecking {
                 Text("Checking Homebrew…").foregroundStyle(.secondary)
@@ -75,14 +74,21 @@ struct HomebrewHealthSheet: View {
                 }
             }
             Spacer()
-            if !isChecking {
+            if isChecking {
+                Button("Cancel", role: .cancel) {
+                    checkTask?.cancel()
+                    checkTask = nil
+                    model.homebrewOperationError = nil
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+            } else {
                 Button("OK") { dismiss() }
                     .buttonStyle(.glassProminent)
                     .tint(.blue)
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .interactiveDismissDisabled(isChecking)
         .onAppear {
             guard checkTask == nil else { return }
             guard !model.isBusy else {
@@ -98,7 +104,10 @@ struct HomebrewHealthSheet: View {
             let previousRecordID = model.homebrewDiagnosticRecordID
             checkTask = Task {
                 await model.diagnoseHomebrew()
-                guard !Task.isCancelled else { return }
+                if Task.isCancelled {
+                    model.homebrewOperationError = nil
+                    return
+                }
                 if let latestRecordID = model.homebrewDiagnosticRecordID, latestRecordID != previousRecordID {
                     report = model.homebrewDiagnosticReport
                     diagnosticRecord = model.activityDiagnostics.records.first { $0.id == latestRecordID }
@@ -107,25 +116,25 @@ struct HomebrewHealthSheet: View {
             }
         }
         .onDisappear {
-            if !isChecking {
-                checkTask = nil
-                model.homebrewOperationError = nil
-            }
+            checkTask?.cancel()
+            checkTask = nil
+            model.homebrewOperationError = nil
         }
     }
 }
 
 struct NodeMaintenanceSheet: View {
     private enum Phase {
+        case verifying
         case preparing
-        case ready(NodeActionPlan)
+        case ready(NodeActionPlan, [CleanupTargetItem], verification: NodeActionResult?)
         case executing
         case completed(NodeActionResult)
-        case failed(String)
+        case failed(title: LocalizedStringResource, message: String)
 
         var isRunning: Bool {
             switch self {
-            case .preparing, .executing: true
+            case .verifying, .preparing, .executing: true
             case .ready, .completed, .failed: false
             }
         }
@@ -133,32 +142,58 @@ struct NodeMaintenanceSheet: View {
         var isPreparing: Bool {
             if case .preparing = self { true } else { false }
         }
+
+        // Running tasks (.verifying and .executing) cannot be dismissed or cancelled interactively.
+        var isLocked: Bool {
+            switch self {
+            case .verifying, .executing: true
+            case .preparing, .ready, .completed, .failed: false
+            }
+        }
     }
 
     @ObservedObject var model: AppModel
     let action: NodeMaintenanceAction
     @Environment(\.dismiss) private var dismiss
-    @State private var phase: Phase = .preparing
+    @State private var phase: Phase
     @State private var activeTask: Task<Void, Never>?
+
+    init(model: AppModel, action: NodeMaintenanceAction) {
+        self.model = model
+        self.action = action
+        _phase = State(initialValue: action == .npmCache ? .verifying : .preparing)
+    }
+
+    private var sheetTitle: LocalizedStringResource {
+        action == .npmCache ? LocalizedStringResource("npm Cache") : action.title
+    }
+
+    private var sheetDescription: LocalizedStringResource {
+        action == .npmCache
+            ? LocalizedStringResource("Verify npm cache integrity and clear cached downloads.")
+            : action.detail
+    }
 
     var body: some View {
         MaintenanceModalFrame(
-            title: action.title,
+            title: sheetTitle,
             systemImage: action.symbolName,
             tint: action.tint,
-            width: 540,
-            showsFooter: !phase.isPreparing
+            width: 540
         ) {
             switch phase {
+            case .verifying:
+                Text("Checking npm Cache…")
+                    .foregroundStyle(.secondary)
             case .preparing:
-                Text(action == .verify ? "Checking npm Cache…" : "Preparing…")
+                Text("Preparing…")
                     .foregroundStyle(.secondary)
             case .ready:
-                Text(action.detail)
+                Text(sheetDescription)
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             case .executing:
-                Text("Running")
+                Text(action == .verify ? "Checking npm Cache…" : "Running")
                     .foregroundStyle(.secondary)
             case .completed(let result):
                 let status = completedStatus(result)
@@ -166,56 +201,36 @@ struct NodeMaintenanceSheet: View {
                     Image(systemName: status.systemImage)
                 }
                 .foregroundStyle(status == .succeeded ? .green : .orange)
-            case .failed:
-                Label(action == .verify ? "Cache Verification Failed" : "Failed", systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+            case .failed(let title, _):
+                Label { Text(title) } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                }
+                .foregroundStyle(.orange)
             }
         } content: {
             switch phase {
-            case .preparing:
-                MaintenanceLoadingState(title: action == .verify ? "Checking npm Cache…" : "Preparing…")
+            case .verifying:
+                MaintenanceLoadingState(title: "Checking npm Cache…")
 
-            case .ready(let plan):
-                MaintenanceDetailWell(maxHeight: 260) {
-                    VStack(alignment: .leading, spacing: 8) {
-                        let paths = plan.payload.paths ?? []
-                        if !paths.isEmpty {
-                            ForEach(paths, id: \.self) {
-                                Text($0)
-                                    .font(.system(.callout, design: .monospaced))
-                                    .textSelection(.enabled)
-                            }
-                        }
-                        if action == .logs {
-                            Text("The current maintenance task counts as one of the 100 retained logs.")
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                            if plan.maintenanceCandidates.isEmpty {
-                                Text("No Older Logs to Remove")
-                                    .font(.callout)
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                ForEach(plan.maintenanceCandidates, id: \.self) {
-                                    Text($0)
-                                        .font(.system(.callout, design: .monospaced))
-                                        .textSelection(.enabled)
-                                }
-                            }
-                        } else if paths.isEmpty {
-                            Text(action.detail)
-                                .font(.callout)
-                                .foregroundStyle(.secondary)
-                        }
-                        if !plan.canExecute {
-                            Label { Text(plan.blockingMessage) } icon: { Image(systemName: "exclamationmark.triangle.fill") }
-                                .font(.callout)
-                                .foregroundStyle(.orange)
-                        }
+            case .preparing:
+                MaintenanceLoadingState(title: "Preparing…")
+
+            case .ready(let plan, let items, let verification):
+                VStack(alignment: .leading, spacing: 12) {
+                    if let verification {
+                        verificationBanner(for: verification)
                     }
+                    CleanupScopePreview(
+                        items: items,
+                        showSizes: action != .orphanBins,
+                        emptyTitle: LocalizedStringResource("Nothing to Clean"),
+                        emptyDetail: LocalizedStringResource("No removable items were found."),
+                        blockingMessage: plan.canExecute ? nil : plan.blockingMessage
+                    )
                 }
 
             case .executing:
-                MaintenanceLoadingState(title: "Running")
+                MaintenanceLoadingState(title: action == .verify ? "Checking npm Cache…" : "Running")
 
             case .completed(let result):
                 if hasStructuredCompletionDetail(result) {
@@ -254,7 +269,7 @@ struct NodeMaintenanceSheet: View {
                     .padding(.vertical, 4)
                 }
 
-            case .failed(let message):
+            case .failed(_, let message):
                 MaintenanceDetailWell(maxHeight: 180) {
                     Text(message)
                         .font(.callout)
@@ -265,27 +280,47 @@ struct NodeMaintenanceSheet: View {
         } footer: {
             Spacer()
             switch phase {
-            case .preparing:
-                EmptyView()
-            case .executing:
-                Button {} label: { Text("Removing") }
+            case .verifying:
+                Button {} label: { Text(LocalizedStringResource("Checking")) }
                     .buttonStyle(.glassProminent)
-                    .tint(.red)
+                    .tint(.blue)
                     .disabled(true)
-            case .ready(let plan):
+            case .preparing:
                 Button("Cancel", role: .cancel) {
-                    model.dismissNodePlan(confirmed: plan)
+                    activeTask?.cancel()
+                    activeTask = nil
                     dismiss()
                 }
                 .keyboardShortcut(.cancelAction)
-                Button("Remove", role: .destructive) {
-                    guard case .ready(let confirmed) = phase else { return }
-                    phase = .executing
-                    activeTask = Task { await execute(confirmed) }
+            case .executing:
+                Button {} label: { Text(action == .verify ? LocalizedStringResource("Checking") : LocalizedStringResource("Removing")) }
+                    .buttonStyle(.glassProminent)
+                    .tint(action == .verify ? .blue : .red)
+                    .disabled(true)
+            case .ready(let plan, let items, _):
+                if !plan.canExecute || items.isEmpty {
+                    Button("OK") {
+                        model.dismissNodePlan(confirmed: plan)
+                        dismiss()
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(.blue)
+                    .keyboardShortcut(.defaultAction)
+                } else {
+                    Button(action == .npmCache ? LocalizedStringResource("Close") : LocalizedStringResource("Cancel"), role: .cancel) {
+                        model.dismissNodePlan(confirmed: plan)
+                        dismiss()
+                    }
+                    .keyboardShortcut(.cancelAction)
+                    Button(action == .npmCache ? LocalizedStringResource("Clear Cache") : LocalizedStringResource("Remove"), role: .destructive) {
+                        guard case .ready(let confirmed, _, _) = phase else { return }
+                        phase = .executing
+                        activeTask = Task { await execute(confirmed) }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(.red)
+                    .disabled(model.isBusy)
                 }
-                .buttonStyle(.glassProminent)
-                .tint(.red)
-                .disabled(!plan.canExecute || model.isBusy)
             case .completed, .failed:
                 Button("OK") { dismiss() }
                     .buttonStyle(.glassProminent)
@@ -293,41 +328,132 @@ struct NodeMaintenanceSheet: View {
                     .keyboardShortcut(.defaultAction)
             }
         }
-        .interactiveDismissDisabled(phase.isRunning)
+        .interactiveDismissDisabled(phase.isLocked)
         .onAppear {
             guard activeTask == nil else { return }
             activeTask = Task { await start() }
         }
         .onDisappear {
-            guard !phase.isRunning else { return }
-            activeTask = nil
-            if let plan = model.nodePlan, plan.request == action.request {
-                model.dismissNodePlan(confirmed: plan)
+            if phase.isPreparing {
+                activeTask?.cancel()
             }
-            model.nodeOperationError = nil
+            if !phase.isRunning || phase.isPreparing {
+                activeTask = nil
+                if let plan = model.nodePlan, plan.request == action.request {
+                    model.dismissNodePlan(confirmed: plan)
+                }
+                model.nodeOperationError = nil
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func verificationBanner(for result: NodeActionResult) -> some View {
+        let trimmedDetail = result.operation.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        HStack(alignment: .top, spacing: 8) {
+            Image(systemName: "checkmark.circle.fill")
+                .font(.callout)
+                .foregroundStyle(.green)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(LocalizedStringResource("npm cache verified successfully."))
+                    .font(.callout.weight(.medium))
+                if !trimmedDetail.isEmpty {
+                    Text(trimmedDetail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .lineLimit(2)
+                        .textSelection(.enabled)
+                }
+            }
+            Spacer(minLength: 0)
         }
     }
 
     private func start() async {
-        phase = .preparing
         if action == .verify {
+            phase = .executing
             await model.performDirectNodeAction(action.request)
             guard !Task.isCancelled else { return }
             if case .completed(let result) = model.currentNodeCacheVerification {
                 phase = .completed(result)
             } else {
-                phase = .failed(model.nodeOperationError ?? String(localized: "Cache Verification Failed"))
+                phase = .failed(
+                    title: LocalizedStringResource("Cache Verification Failed"),
+                    message: model.nodeOperationError ?? String(localized: "Cache Verification Failed")
+                )
             }
-        } else {
-            await model.prepareNodeAction(action.request)
+            return
+        }
+
+        if action == .npmCache {
+            phase = .verifying
+            await model.performDirectNodeAction(NodeMaintenanceAction.verify.request)
             guard !Task.isCancelled else { return }
-            if let plan = model.nodePlan, plan.request == action.request {
-                phase = .ready(plan)
-            } else if let error = model.nodeOperationError {
-                phase = .failed(error)
-            } else {
-                phase = .failed(String(localized: ActivityItemReason.preparationFailed.message))
+            guard case .completed(let verifyResult) = model.currentNodeCacheVerification,
+                  completedStatus(verifyResult) == .succeeded
+            else {
+                let failureMessage: String = {
+                    if case .completed(let verifyResult) = model.currentNodeCacheVerification {
+                        if verifyResult.postflightError != nil {
+                            return String(localized: ActivityItemReason.stateUnavailable.message)
+                        }
+                        if let reason = verifyResult.operation.activityReason {
+                            return String(localized: reason.message)
+                        }
+                        let detail = verifyResult.operation.detail?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+                        if !detail.isEmpty {
+                            return detail
+                        }
+                    }
+                    return model.nodeOperationError ?? String(localized: "Cache Verification Failed")
+                }()
+                phase = .failed(
+                    title: LocalizedStringResource("Cache Verification Failed"),
+                    message: failureMessage
+                )
+                return
             }
+            await prepareCleanupPlan(verification: verifyResult)
+            return
+        }
+
+        await prepareCleanupPlan(verification: nil)
+    }
+
+    private func prepareCleanupPlan(verification: NodeActionResult?) async {
+        phase = .preparing
+        await model.prepareNodeAction(action.request)
+        if Task.isCancelled {
+            if let plan = model.nodePlan, plan.request == action.request {
+                model.dismissNodePlan(confirmed: plan)
+            }
+            model.nodeOperationError = nil
+            return
+        }
+        if let plan = model.nodePlan, plan.request == action.request {
+            let paths = action == .logs ? plan.maintenanceCandidates : (plan.payload.paths ?? [])
+            let includeSizes = action != .orphanBins
+            let measureTask = Task.detached(priority: .utility) {
+                CleanupDiskUsage.measure(paths: paths, includeSizes: includeSizes)
+            }
+            let measured = await withTaskCancellationHandler {
+                await measureTask.value
+            } onCancel: {
+                measureTask.cancel()
+            }
+            if Task.isCancelled {
+                model.dismissNodePlan(confirmed: plan)
+                model.nodeOperationError = nil
+                return
+            }
+            phase = .ready(plan, measured, verification: verification)
+        } else if let error = model.nodeOperationError {
+            phase = .failed(title: LocalizedStringResource("Failed"), message: error)
+        } else {
+            phase = .failed(
+                title: LocalizedStringResource("Failed"),
+                message: String(localized: ActivityItemReason.preparationFailed.message)
+            )
         }
     }
 
@@ -338,7 +464,10 @@ struct NodeMaintenanceSheet: View {
         if let result = model.nodeActionResult, result.plan.id == plan.id {
             phase = .completed(result)
         } else {
-            phase = .failed(model.nodeOperationError ?? String(localized: "Failed"))
+            phase = .failed(
+                title: LocalizedStringResource("Failed"),
+                message: model.nodeOperationError ?? String(localized: "Failed")
+            )
         }
     }
 
@@ -447,6 +576,271 @@ struct NodeCleanupItemView: View {
         case .cacheCleanedVerificationFailed: LocalizedStringResource("Cache cleared, but verification failed.")
         case .previousFailure: LocalizedStringResource("An earlier item failed. Review the remaining items before retrying.")
         case .deletionFailed: LocalizedStringResource("Removal failed. Check access and review the item before retrying.")
+        }
+    }
+}
+
+struct CleanupScopePreview: View {
+    let items: [CleanupTargetItem]
+    let showSizes: Bool
+    let emptyTitle: LocalizedStringResource
+    let emptyDetail: LocalizedStringResource
+    var blockingMessage: LocalizedStringResource? = nil
+
+    private var totalEstimatedBytes: Int64? {
+        guard showSizes else { return nil }
+        let known = items.compactMap(\.estimatedBytes)
+        guard !known.isEmpty else { return nil }
+        return known.reduce(0, +)
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if items.isEmpty {
+                MaintenanceDetailWell(maxHeight: 160) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: "checkmark.circle.fill")
+                            .font(.title3)
+                            .foregroundStyle(.green)
+                        VStack(alignment: .leading, spacing: 4) {
+                            Text(emptyTitle)
+                                .font(.body.weight(.medium))
+                            Text(emptyDetail)
+                                .font(.callout)
+                                .foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            } else {
+                HStack(spacing: 12) {
+                    Text("\(items.count) Items")
+                        .font(.callout.weight(.medium))
+                        .foregroundStyle(.secondary)
+                    Spacer(minLength: 0)
+                    if let total = totalEstimatedBytes {
+                        let formatted = ByteCountFormatter.string(fromByteCount: total, countStyle: .file)
+                        Text("Estimated Space: \(formatted)")
+                            .font(.callout.weight(.medium))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                }
+                MaintenanceDetailWell(maxHeight: 220) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        ForEach(items) { item in
+                            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                                Text(verbatim: item.path)
+                                    .font(.system(.callout, design: .monospaced))
+                                    .textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                Spacer(minLength: 0)
+                                if showSizes {
+                                    Group {
+                                        if let bytes = item.estimatedBytes {
+                                            Text(verbatim: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                                        } else {
+                                            Text("Size Unknown")
+                                        }
+                                    }
+                                    .font(.caption.monospacedDigit())
+                                    .foregroundStyle(.secondary)
+                                    .fixedSize()
+                                }
+                            }
+                            if item.id != items.last?.id {
+                                Divider()
+                            }
+                        }
+                    }
+                }
+            }
+
+            if let blockingMessage {
+                Label { Text(blockingMessage) } icon: {
+                    Image(systemName: "exclamationmark.triangle.fill")
+                        .foregroundStyle(.orange)
+                }
+                .font(.callout)
+            }
+        }
+    }
+}
+
+struct HomebrewCleanupSheet: View {
+    private enum Phase {
+        case preparing
+        case ready(HomebrewCleanupPlan)
+        case executing
+        case completed(HomebrewCleanupResult)
+        case failed(String)
+
+        var isPreparing: Bool {
+            if case .preparing = self { true } else { false }
+        }
+
+        var isExecuting: Bool {
+            if case .executing = self { true } else { false }
+        }
+    }
+
+    @ObservedObject var model: AppModel
+    @Environment(\.dismiss) private var dismiss
+    @State private var phase: Phase = .preparing
+    @State private var activeTask: Task<Void, Never>?
+
+    var body: some View {
+        MaintenanceModalFrame(
+            title: LocalizedStringResource("Clean Homebrew Cache"),
+            systemImage: "trash.fill",
+            tint: .orange,
+            width: 540
+        ) {
+            switch phase {
+            case .preparing:
+                Text("Checking Homebrew Cache…")
+                    .foregroundStyle(.secondary)
+            case .ready:
+                Text("Remove downloaded Homebrew archives and outdated cached versions.")
+                    .foregroundStyle(.secondary)
+                    .lineLimit(2)
+            case .executing:
+                Text("Cleaning Homebrew Cache…")
+                    .foregroundStyle(.secondary)
+            case .completed(let result):
+                let isClean = result.remainingCount == 0
+                Label {
+                    Text(isClean ? LocalizedStringResource("Completed") : LocalizedStringResource("Partially Completed"))
+                } icon: {
+                    Image(systemName: isClean ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                }
+                .foregroundStyle(isClean ? .green : .orange)
+            case .failed:
+                Label("Failed", systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+            }
+        } content: {
+            switch phase {
+            case .preparing:
+                MaintenanceLoadingState(title: "Checking Homebrew Cache…")
+            case .ready(let plan):
+                CleanupScopePreview(
+                    items: plan.items,
+                    showSizes: true,
+                    emptyTitle: LocalizedStringResource("Nothing to Clean"),
+                    emptyDetail: LocalizedStringResource("No downloaded archives or outdated cached versions were found.")
+                )
+            case .executing:
+                MaintenanceLoadingState(title: "Cleaning Homebrew Cache…")
+            case .completed(let result):
+                MaintenanceDetailWell(maxHeight: 160) {
+                    HStack(alignment: .top, spacing: 10) {
+                        Image(systemName: result.remainingCount == 0 ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
+                            .font(.title3)
+                            .foregroundStyle(result.remainingCount == 0 ? .green : .orange)
+                        VStack(alignment: .leading, spacing: 4) {
+                            if result.remainingCount == 0 {
+                                Text("Removed \(result.removedCount) items.")
+                                    .font(.body.weight(.medium))
+                            } else {
+                                Text("Removed \(result.removedCount) items; \(result.remainingCount) remaining.")
+                                    .font(.body.weight(.medium))
+                            }
+                        }
+                        Spacer(minLength: 0)
+                    }
+                }
+            case .failed(let message):
+                MaintenanceDetailWell(maxHeight: 180) {
+                    Text(verbatim: message)
+                        .font(.callout)
+                        .foregroundStyle(.secondary)
+                        .textSelection(.enabled)
+                }
+            }
+        } footer: {
+            Spacer()
+            switch phase {
+            case .preparing:
+                Button("Cancel", role: .cancel) {
+                    activeTask?.cancel()
+                    activeTask = nil
+                    model.homebrewOperationError = nil
+                    dismiss()
+                }
+                .keyboardShortcut(.cancelAction)
+            case .executing:
+                Button {} label: { Text("Removing") }
+                    .buttonStyle(.glassProminent)
+                    .tint(.red)
+                    .disabled(true)
+            case .ready(let plan):
+                if !plan.canExecute {
+                    Button("OK") { dismiss() }
+                        .buttonStyle(.glassProminent)
+                        .tint(.blue)
+                        .keyboardShortcut(.defaultAction)
+                } else {
+                    Button("Cancel", role: .cancel) { dismiss() }
+                        .keyboardShortcut(.cancelAction)
+                    Button("Remove", role: .destructive) {
+                        guard case .ready(let confirmed) = phase else { return }
+                        phase = .executing
+                        activeTask = Task { await execute(confirmed) }
+                    }
+                    .buttonStyle(.glassProminent)
+                    .tint(.red)
+                    .disabled(model.isBusy)
+                }
+            case .completed, .failed:
+                Button("OK") { dismiss() }
+                    .buttonStyle(.glassProminent)
+                    .tint(.blue)
+                    .keyboardShortcut(.defaultAction)
+            }
+        }
+        .interactiveDismissDisabled(phase.isExecuting)
+        .onAppear {
+            guard activeTask == nil else { return }
+            activeTask = Task { await start() }
+        }
+        .onDisappear {
+            if phase.isPreparing {
+                activeTask?.cancel()
+            }
+            if !phase.isExecuting {
+                activeTask = nil
+                model.homebrewOperationError = nil
+            }
+        }
+    }
+
+    private func start() async {
+        phase = .preparing
+        do {
+            let plan = try await model.planHomebrewCleanup()
+            guard !Task.isCancelled else { return }
+            phase = .ready(plan)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            phase = .failed(String(localized: ActivityItemReason(error: error).message))
+        }
+    }
+
+    private func execute(_ plan: HomebrewCleanupPlan) async {
+        phase = .executing
+        do {
+            let result = try await model.executeHomebrewCleanup(plan)
+            guard !Task.isCancelled else { return }
+            phase = .completed(result)
+        } catch is CancellationError {
+            return
+        } catch {
+            guard !Task.isCancelled else { return }
+            phase = .failed(String(localized: ActivityItemReason(error: error).message))
         }
     }
 }

@@ -25,11 +25,11 @@ final class ToolsConfigurationTests: XCTestCase {
 
     func testTerminalConfirmationsBoundLongPluginListsAndPathsWithoutScrollingActions() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        for file in ["Features/Settings/TerminalSettingsView.swift", "Features/Settings/ShellTaskConfirmation.swift"] {
+        for file in ["Features/Tools/TerminalConfigurationPresentation.swift", "Features/Settings/ShellTaskConfirmation.swift"] {
             let fileSource = try String(contentsOf: root.appending(path: file), encoding: .utf8)
             let source: String
-            if file.hasSuffix("TerminalSettingsView.swift") {
-                let confirmation = try XCTUnwrap(fileSource.range(of: "private struct TerminalApplyConfirmation"))
+            if file.hasSuffix("TerminalConfigurationPresentation.swift") {
+                let confirmation = try XCTUnwrap(fileSource.range(of: "struct TerminalApplyConfirmation"))
                 source = String(fileSource[confirmation.lowerBound...])
             } else {
                 source = fileSource
@@ -92,9 +92,10 @@ final class ToolsConfigurationTests: XCTestCase {
         let initial = await counter.count
         XCTAssertEqual(initial, 0)
         model.openRuntimeTools()
-        XCTAssertEqual(model.selectedDestination, .tools)
-        XCTAssertEqual(model.selectedToolsCategory, .runtime)
-        for category in ToolsCategory.allCases { model.selectedToolsCategory = category; XCTAssertEqual(model.selectedToolsCategory, category) }
+        XCTAssertEqual(model.selectedDestination, .environment)
+        XCTAssertNil(model.maintenanceSubpage)
+        for subpage in MaintenanceSubpage.allCases { model.maintenanceSubpage = subpage; XCTAssertEqual(model.maintenanceSubpage, subpage) }
+        model.maintenanceSubpage = nil
         let busy = store.begin()
         await runtime.refresh(model: model)
         let whileBusy = await counter.count
@@ -109,7 +110,12 @@ final class ToolsConfigurationTests: XCTestCase {
 
     func testReachableTaskSurfacesDoNotPresentCommandsOrNVMRemoteInstall() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
-        let files = ["Features/Tools/RuntimeToolsView.swift", "Features/Home/HomeView.swift", "Features/Tools/MaintenanceView.swift",
+        let files = ["Features/Tools/RuntimeToolsView.swift", "Features/Home/HomeView.swift",
+                     "Features/Tools/EnvironmentView.swift", "Features/Tools/MaintenanceView.swift",
+                     "Features/Tools/HomebrewTapsSubpage.swift", "Features/Tools/TerminalThemesSubpage.swift",
+                     "Features/Tools/TerminalPluginsSubpage.swift", "Features/Tools/NPMRegistrySheet.swift",
+                     "Features/Tools/NVMManagementSheet.swift", "Features/Tools/NodeRuntimeSheets.swift",
+                     "Features/Shared/EnvironmentSetupSheet.swift",
                      "Features/Settings/HomebrewSourcesView.swift", "Features/Settings/NPMRegistrySettingsView.swift", "Features/Settings/TerminalSettingsView.swift"]
         for file in files {
             let source = try String(contentsOf: root.appending(path: file), encoding: .utf8)
@@ -118,7 +124,8 @@ final class ToolsConfigurationTests: XCTestCase {
             }
         }
         let rootView = try String(contentsOf: root.appending(path: "Features/AppRootView.swift"), encoding: .utf8)
-        XCTAssertTrue(rootView.contains("case .tools:") && rootView.contains("ToolsView(model: model)"))
+        XCTAssertTrue(rootView.contains("case .environment:") && rootView.contains("EnvironmentView(model: model"))
+        XCTAssertTrue(rootView.contains("case .maintenance:") && rootView.contains("MaintenanceView(model: model"))
         let app = try String(contentsOf: root.appending(path: "CellarApp.swift"), encoding: .utf8)
         XCTAssertTrue(rootView.contains("SettingsView(model: model"))
         XCTAssertFalse(app.contains("Settings {"))
@@ -136,7 +143,32 @@ final class ToolsConfigurationTests: XCTestCase {
         XCTAssertEqual(ToolsCategory.allCases, [.terminal, .homebrewSources, .npmSources, .runtime])
         XCTAssertEqual(NodeMaintenanceAction.allCases.map(\.rawValue), ["npm-cache-verify", "npm-cache-clean", "node-gyp-cache", "orphan-bins", "nvm-old-versions", "logs"])
         XCTAssertFalse(NodeMaintenanceAction.allCases.map(\.rawValue).contains("cleanup"))
-        XCTAssertEqual(SettingsCategory.allCases, [.general, .environment])
+        XCTAssertEqual(SettingsCategory.allCases, [.general, .environment, .about])
+    }
+
+    @MainActor
+    func testTerminalThemesSubpagePlacesCurrentThemeFirst() {
+        let ordered = TerminalThemesSubpage.orderedThemes(
+            availableThemes: ["3den", "af-magic", "agnoster", "robbyrussell"],
+            currentTheme: "agnoster"
+        )
+        XCTAssertEqual(ordered, ["agnoster", "3den", "af-magic", "robbyrussell"])
+
+        let missingFromList = TerminalThemesSubpage.orderedThemes(
+            availableThemes: ["3den", "robbyrussell"],
+            currentTheme: "custom-theme"
+        )
+        XCTAssertEqual(missingFromList, ["custom-theme", "3den", "robbyrussell"])
+    }
+
+    @MainActor
+    func testTerminalPluginsDraftMergePreservesLocalEditsAndExternalDisables() {
+        let merged = TerminalPluginsSubpage.mergedPluginDraft(
+            currentDraft: ["git", "docker", "fzf", "zsh-autosuggestions"],
+            baseline: ["git", "docker", "fzf"],
+            incoming: ["git", "fzf"]
+        )
+        XCTAssertEqual(merged, ["git", "fzf", "zsh-autosuggestions"])
     }
 
     func testCustomPluginRequiresExactCredentialFreeGitHubRepository() {
@@ -172,6 +204,106 @@ final class ToolsConfigurationTests: XCTestCase {
             XCTAssertFalse(plan.canExecute)
             XCTAssertEqual(String(localized: plan.blockingMessage), String(localized: message))
         }
+    }
+
+    func testOhMyZshThemePreviewParsesStaticThemeSafelyAndUsesBuiltInRecipes() throws {
+        let builtIn = OhMyZshThemePreview.preview(theme: "agnoster", ohMyZshPath: nil)
+        XCTAssertFalse(builtIn.lines.isEmpty)
+
+        let parsed = try XCTUnwrap(OhMyZshThemePreview.parseThemeSource(#"PROMPT="%{$fg[cyan]%}%n%{$reset_color%}@%{$fg[green]%}%1~%{$reset_color%} ""#))
+        XCTAssertFalse(parsed.lines.isEmpty)
+        XCTAssertEqual(parsed.lines.first?.first?.text.isEmpty, false)
+
+        let tempRoot = FileManager.default.temporaryDirectory.appending(path: "CellarThemePreview-\(UUID())")
+        let themesDir = tempRoot.appending(path: "themes")
+        try FileManager.default.createDirectory(at: themesDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempRoot) }
+
+        let customTheme = themesDir.appending(path: "mytheme.zsh-theme")
+        try Data("PROMPT='%F{green}%1~%f ➜ '\n".utf8).write(to: customTheme)
+        let customSpec = OhMyZshThemePreview.preview(theme: "mytheme", ohMyZshPath: tempRoot.path)
+        XCTAssertEqual(customSpec.lines.first?.first?.tone, .green)
+
+        let linkTheme = themesDir.appending(path: "symlinked.zsh-theme")
+        try FileManager.default.createSymbolicLink(at: linkTheme, withDestinationURL: customTheme)
+        let fallbackSpec = OhMyZshThemePreview.preview(theme: "symlinked", ohMyZshPath: tempRoot.path)
+        XCTAssertEqual(fallbackSpec, OhMyZshThemePreview.preview(theme: "__unknown__", ohMyZshPath: nil))
+
+        // Ancestor symlink escaping root must also be rejected cleanly.
+        let outsideDir = tempRoot.appending(path: "outside")
+        try FileManager.default.createDirectory(at: outsideDir, withIntermediateDirectories: true)
+        try Data("PROMPT='%F{red}escape%f '\n".utf8).write(to: outsideDir.appending(path: "escape.zsh-theme"))
+        let customDir = tempRoot.appending(path: "custom")
+        try FileManager.default.createDirectory(at: customDir, withIntermediateDirectories: true)
+        try FileManager.default.createSymbolicLink(at: customDir.appending(path: "themes"), withDestinationURL: outsideDir)
+        let ancestorFallback = OhMyZshThemePreview.preview(theme: "escape", ohMyZshPath: tempRoot.path)
+        XCTAssertEqual(ancestorFallback, OhMyZshThemePreview.preview(theme: "__unknown__", ohMyZshPath: nil))
+
+        // Nested %{...%} wrapper must strip cleanly without leaving trailing "%}".
+        let nestedParsed = try XCTUnwrap(OhMyZshThemePreview.parseThemeSource(#"PROMPT='%{%F{green}%}%1~%f ➜ '"#))
+        XCTAssertFalse(nestedParsed.lines.flatMap { $0 }.contains { $0.text.contains("%}") })
+
+        // af-magic divider line and unexpanded command substitutions should render cleanly.
+        let afMagic = OhMyZshThemePreview.preview(theme: "af-magic", ohMyZshPath: nil)
+        XCTAssertTrue(afMagic.lines.first?.first?.isFullWidthRule == true)
+        let unexpandedParsed = try XCTUnwrap(OhMyZshThemePreview.parseThemeSource(#"PROMPT=$'$(ruby_prompt_info)\$(prompt_header)%1~ $ '"#))
+        XCTAssertFalse(unexpandedParsed.lines.flatMap { $0 }.contains { $0.text.contains("$(") || $0.text.contains("\\$") || $0.text.contains("$'") })
+
+        // Custom override with the same name as a built-in recipe takes precedence over builtInRecipes.
+        let customOverrideRoot = FileManager.default.temporaryDirectory.appending(path: "CellarThemeOverride-\(UUID())")
+        let customOverrideDir = customOverrideRoot.appending(path: "custom/themes")
+        try FileManager.default.createDirectory(at: customOverrideDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: customOverrideRoot) }
+        try Data("PROMPT='%F{magenta}custom-agnoster%f '\n".utf8).write(to: customOverrideDir.appending(path: "agnoster.zsh-theme"))
+        let customOverride = OhMyZshThemePreview.preview(theme: "agnoster", ohMyZshPath: customOverrideRoot.path)
+        XCTAssertEqual(customOverride.lines.first?.first?.text, "custom-agnoster")
+        XCTAssertEqual(customOverride.lines.first?.first?.tone, .magenta)
+    }
+
+    func testSanitizedURLDisplayStripsQueryFragmentAndUserinfo() {
+        let signed = DiagnosticText.sanitizedURLDisplay("https://user:secret@example.com/owner/tap.git?X-Amz-Signature=deadbeef#top")
+        XCTAssertEqual(signed, "https://example.com/owner/tap.git")
+        let ssh = DiagnosticText.sanitizedURLDisplay("git@github.com:owner/tap.git")
+        XCTAssertEqual(ssh, "git@github.com:owner/tap.git")
+    }
+
+    func testSingleFieldTerminalConfigurationPreservesInterveningZshrcEdits() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "CellarSingleFieldShell-\(UUID())")
+        try FileManager.default.createDirectory(at: root.appending(path: ".oh-my-zsh/themes"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appending(path: ".oh-my-zsh/plugins/git"), withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(at: root.appending(path: ".oh-my-zsh/plugins/zsh-autosuggestions"), withIntermediateDirectories: true)
+        try Data().write(to: root.appending(path: ".oh-my-zsh/themes/robbyrussell.zsh-theme"))
+        try Data().write(to: root.appending(path: ".oh-my-zsh/themes/agnoster.zsh-theme"))
+        let managerDir = root.appending(path: "zsh-manager")
+        try FileManager.default.createDirectory(at: managerDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let adapterScript = """
+        #!/bin/sh
+        if [ "$2" = "snapshot" ]; then
+          plugins=$(grep -E '^plugins=' "$HOME/.zshrc" | sed -E 's/plugins=\\((.*)\\)/\\1/')
+          theme=$(grep -E '^ZSH_THEME=' "$HOME/.zshrc" | sed -E 's/ZSH_THEME="(.*)"/\\1/')
+          extra=""
+          if printf '%s' "$plugins" | grep -q zsh-autosuggestions; then
+            extra=',"zsh-autosuggestions"'
+          fi
+          printf '{"ok":true,"schemaVersion":1,"command":"snapshot","data":{"zshVersion":"5.9","ohMyZshPath":"%s/.oh-my-zsh","ohMyZshInstalled":true,"zshrcPath":"%s/.zshrc","zshrcExists":true,"currentTheme":"%s","activePlugins":["git"%s],"installedCustomPlugins":[],"availableThemes":["robbyrussell","agnoster"],"defaultPluginNames":["git","zsh-autosuggestions"],"runtimeDirectory":""}}\\n' "$HOME" "$HOME" "$theme" "$extra"
+        elif [ "$2" = "plan" ]; then
+          printf '{"ok":true,"schemaVersion":1,"command":"plan","data":{"action":"%s","subject":"%s","targetPath":"%s/.zshrc","requiresConfirmation":true,"executable":true,"blockedReason":"","planToken":"tok","generatedAt":0}}\\n' "$3" "$4" "$HOME"
+        fi
+        """
+        let adapterURL = managerDir.appending(path: "app-json.sh")
+        try Data(adapterScript.utf8).write(to: adapterURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: adapterURL.path)
+
+        try Data("ZSH_THEME=\"robbyrussell\"\nplugins=(git zsh-autosuggestions)\n".utf8).write(to: root.appending(path: ".zshrc"))
+
+        let client = ShellManagerClient(runner: ProcessRunner(), environmentResolver: ShellEnvironmentResolver(homeDirectory: root))
+        let themeOnlyPlan = try await client.planConfiguration(plugins: nil, theme: "agnoster", managerDirectory: managerDir)
+        XCTAssertEqual(themeOnlyPlan.plans.map(\.request.action), [.switchTheme])
+
+        let pluginsOnlyPlan = try await client.planConfiguration(plugins: ["git"], theme: nil, managerDirectory: managerDir)
+        XCTAssertEqual(pluginsOnlyPlan.plans.map(\.request.action), [.setPlugins])
     }
 }
 

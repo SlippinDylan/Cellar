@@ -27,21 +27,7 @@ struct NodeTaskConfirmation: View {
             if isRunning {
                 MaintenanceLoadingState(title: LocalizedStringResource("Running"))
             } else if hasFinished {
-                HStack(alignment: errorMessage == nil ? .center : .top, spacing: 10) {
-                    Image(systemName: errorMessage == nil ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                        .font(.title3)
-                        .foregroundStyle(errorMessage == nil ? .green : .orange)
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text(errorMessage == nil ? LocalizedStringResource("All actions finished successfully.") : LocalizedStringResource("Operation Failed"))
-                            .font(.body.weight(.medium))
-                        if let errorMessage {
-                            Text(verbatim: errorMessage).font(.callout).foregroundStyle(.secondary).textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    Spacer(minLength: 0)
-                }
-                .padding(.vertical, 4)
+                MaintenanceOutcomeView(succeeded: errorMessage == nil, detailText: errorMessage)
             } else {
                 MaintenanceDetailWell(maxHeight: 240) {
                     VStack(alignment: .leading, spacing: 10) {
@@ -92,6 +78,11 @@ struct NodeTaskConfirmation: View {
                     .buttonStyle(.glassProminent)
                     .tint(.blue)
                     .keyboardShortcut(.defaultAction)
+            } else if !plan.canExecute {
+                Button("OK", action: cancel)
+                    .buttonStyle(.glassProminent)
+                    .tint(.blue)
+                    .keyboardShortcut(.defaultAction)
             } else {
                 Button("Cancel", role: .cancel, action: cancel).keyboardShortcut(.cancelAction)
                 Button(role: isDestructive ? .destructive : nil) {
@@ -123,5 +114,16 @@ struct NodeTaskConfirmation: View {
         case .cleanup: NodeMaintenanceAction(rawValue: plan.request.subject)?.title ?? LocalizedStringResource("Node Maintenance")
         default: LocalizedStringResource("Node Configuration")
         }
+    }
+
+    @MainActor
+    static func executeConfirmation(model: AppModel, plan: NodeActionPlan) async -> String? {
+        model.dismissNodeFeedback()
+        await model.executeNodePlan(confirmed: plan)
+        if let error = model.nodeOperationError { return error }
+        guard let result = model.nodeActionResult, result.plan.id == plan.id else {
+            return String(localized: ActivityItemReason.stateUnavailable.message)
+        }
+        return result.operation.exitCode == 0 ? nil : String(localized: ActivityItemReason.providerFailure.message)
     }
 }

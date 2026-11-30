@@ -1,7 +1,7 @@
 <div align="center">
-  <img src="images/readme/app-icon.png" width="160" height="160" alt="Icono de Cellar">
+  <img src="images/readme/app-icon.png" width="160" height="160" alt="Cellar">
   <h1>Cellar</h1>
-  <p>Gestiona las herramientas de desarrollo de tu Mac en una sola app nativa.</p>
+  <p>Una app nativa de macOS para tus herramientas Homebrew, Node.js y Zsh.</p>
   <p>
     <a href="../README.md">English</a> ·
     <a href="README.zh-CN.md">简体中文</a> ·
@@ -14,36 +14,62 @@
   </p>
 </div>
 
-Cellar reúne el software de Homebrew, los paquetes globales de npm, las versiones de Node.js y la configuración del terminal en una sola app para macOS. Consulta lo que tienes instalado, encuentra las herramientas que necesitas, actualízalas y revisa qué se eliminará antes de desinstalar.
+Cellar reúne tus Formulae y Casks de Homebrew, paquetes globales de npm, versiones de Node.js gestionadas por nvm y la configuración de Oh My Zsh en una sola app de macOS. Consulta lo que tienes instalado, actualiza o limpia con seguridad y configura tu entorno sin memorizar opciones ni alternar entre terminales.
+
+**[Descargar para macOS](https://github.com/SlippinDylan/Cellar/releases)** · [Guía de desarrollo](development.md)
 
 > [!NOTE]
-> Cellar 1.0 todavía no se ha publicado. Aún no hay un instalador descargable ni un Cask de Homebrew. Puedes compilar la app desde el código fuente; siguen pendientes las comprobaciones en un entorno real y la validación de la interfaz.
+> Cellar se encuentra actualmente en beta pública (`v0.1.0-beta`) para **macOS 26 (Tahoe) o posterior** en **Apple Silicon**. Las compilaciones beta incluyen actualizaciones con Sparkle y distribución mediante el cask beta.
 
 ## Qué puedes hacer
 
-| Tarea | En Cellar |
+- **Inicio y configuración guiada** — Revisa el estado de Homebrew, Node.js, npm, nvm y Zsh de un vistazo. En un Mac recién configurado, Cellar inicia la instalación del sistema de Command Line Tools, instala el paquete oficial verificado `Homebrew.pkg` (configurando automáticamente el PATH en `~/.zprofile`) e instala Node.js directamente.
+- **Biblioteca** — Explora, busca y filtra Formulae, Casks y paquetes globales de npm en una sola vista. Actualiza paquetes individuales o lotes filtrados y revisa el alcance exacto — incluidos los datos relacionados verificados para Casks — antes de desinstalar.
+- **Descubrir** — Busca en Homebrew y npm entre categorías, instala directamente desde las tarjetas o pon en cola varios paquetes del mismo tipo con **Instalación por lotes** en la barra de herramientas.
+- **Entorno** — Gestiona temas (con vista previa de solo lectura) y plugins de Oh My Zsh, Homebrew Taps, registros de npm predeterminados y por scope, y versiones globales de Node.js con nvm.
+- **Mantenimiento** — Ejecuta diagnósticos de Homebrew, verifica y vacía `_cacache` de npm en un único flujo, previsualiza y limpia la caché de Homebrew con estimación de espacio, ordena archivos Zsh (compdumps y copias de seguridad con carpetas personalizables) y elimina caché de `node-gyp`, enlaces npm rotos o versiones de nvm sin uso.
+
+Cellar incluye **8 idiomas** (inglés, chino simplificado, chino tradicional, japonés, coreano, alemán, francés y español), sigue por defecto el idioma de macOS y se actualiza desde la propia app mediante **Sparkle**.
+
+## Instalación
+
+Requiere **macOS 26 (Tahoe) o posterior** en **Apple Silicon (`arm64`)**. Homebrew, Node.js, npm y nvm no vienen integrados dentro de la app; Cellar gestiona las herramientas instaladas en tu Mac.
+
+### Homebrew (Beta)
+
+```bash
+brew tap slippindylan/tap
+brew install --cask slippindylan/tap/cellar@beta
+```
+
+### DMG
+
+Descarga `Cellar-<version>.dmg` desde [GitHub Releases](https://github.com/SlippinDylan/Cellar/releases), abre la imagen de disco y arrastra `Cellar.app` a **Aplicaciones (Applications)**.
+
+> [!IMPORTANT]
+> Las versiones publicadas están firmadas con un certificado Apple Development y no cuentan con notarización de Apple. Si Gatekeeper bloquea la primera apertura, elimina el atributo de cuarentena tras mover la app a Aplicaciones:
+>
+> ```bash
+> sudo xattr -rd com.apple.quarantine /Applications/Cellar.app
+> ```
+
+## Seguridad y privacidad
+
+- **Local primero, cero telemetría** — Sin cuentas, sin analíticas ni servidor propio. Las consultas e instalaciones solo contactan registros oficiales o fuentes que tú configures; cuando falta el icono local de `.app`, los iconos oficiales de Cask se obtienen desde [CaskFlow](https://github.com/alielsokary/CaskFlow) a través de `cdn.jsdelivr.net`.
+- **Vista previa antes de cambiar** — Las acciones por lotes, desinstalaciones, limpiezas de caché, ordenación de Zsh y cambios de configuración muestran siempre su alcance exacto antes de ejecutarse. Cellar nunca ejecuta Homebrew `autoremove`, no modifica `.nvmrc` ni `node_modules` locales de proyectos y nunca recopila contraseñas (macOS gestiona de forma nativa la autorización de administrador y el acceso total al disco).
+
+| Datos locales | Ubicación |
 |---|---|
-| Comprobar tu entorno | Consulta el estado de Homebrew, Node.js, npm, nvm y el terminal en la página de inicio. |
-| Gestionar el software instalado | Explora, busca y filtra Formulae y Casks de Homebrew y paquetes globales de npm en la biblioteca. Actualiza elementos individuales o un lote filtrado, y desinstala elementos individualmente. |
-| Encontrar nuevas herramientas | Busca en Homebrew y npm desde la página de descubrimiento para instalar elementos individuales, o instala un lote de paquetes del mismo tipo en Mantenimiento. |
-| Configurar tu entorno | Gestiona versiones globales de Node.js con nvm, taps de Homebrew, registros de npm y temas y complementos de Oh My Zsh. |
-| Comprobar y limpiar | Ejecuta los diagnósticos de Homebrew, la verificación de la caché de npm y las instalaciones por lotes, y revisa las tareas de limpieza admitidas para cachés, versiones de Node sin usar y registros antiguos de Manager. |
-
-El progreso de las tareas y sus resultados recientes siguen visibles al cambiar de página, incluidos los resultados individuales cuando un lote solo se completa parcialmente.
-
-La interfaz admite **inglés, chino simplificado, chino tradicional, japonés, coreano, alemán, francés y español**. La opción predeterminada es **Seguir el sistema**. Puedes elegir un idioma en Ajustes > General; al cambiarlo, Cellar se reinicia.
-
-## Requisitos y disponibilidad
-
-- **macOS 26 o posterior**, en un **Mac con chip de Apple** (`arm64`).
-- **Xcode 26 o posterior** para compilar desde el código fuente.
-- Homebrew, Node.js, npm y nvm son herramientas que gestiona Cellar; no se incluyen con la app.
-
-Si faltan las Command Line Tools o Homebrew, Cellar puede abrir el proceso de instalación del sistema. El paquete de instalación oficial de Homebrew se verifica antes de abrirlo. Para nvm, Cellar ofrece instrucciones de instalación.
-
-Sparkle está configurado para actualizar la app mediante el [tap de Homebrew compartido](https://github.com/SlippinDylan/homebrew-tap). La fuente de actualizaciones firmada y el Cask se crearán con la primera publicación correspondiente. Las actualizaciones de la app están desactivadas en las compilaciones Debug y las compilaciones locales habituales.
+| Copias de ejecución Manager incluidas | `~/Library/Application Support/Cellar/Managers/<version>/` |
+| Registros (sin comandos ni salidas sin procesar) | `~/Library/Logs/Cellar/` |
+| Iconos de software en caché | `~/Library/Caches/com.dylanwang.Cellar/CatalogIcons/` |
 
 ## Compilar desde el código fuente
+
+<details>
+<summary>Mostrar instrucciones de compilación</summary>
+
+Requiere **macOS 26+** y **Xcode 26+**. Las compilaciones Debug usan firma local ad-hoc (`Sign to Run Locally`), por lo que no se necesita una cuenta de desarrollador de Apple.
 
 ```bash
 git clone https://github.com/SlippinDylan/Cellar.git
@@ -51,9 +77,9 @@ cd Cellar
 open Cellar.xcodeproj
 ```
 
-En Xcode, selecciona el esquema **Cellar**, **My Mac** y la configuración **Debug**, y pulsa **⌘R**. Debug utiliza una firma ad hoc local (Sign to Run Locally), por lo que no necesitas iniciar sesión con una cuenta de desarrollador de Apple ni instalar un certificado de firma.
+En Xcode, selecciona el esquema **Cellar**, **My Mac** y **Debug**, y pulsa **⌘R**.
 
-Para compilar desde la línea de comandos:
+O desde la línea de comandos:
 
 ```bash
 xcodebuild build \
@@ -64,32 +90,6 @@ xcodebuild build \
   -derivedDataPath build/DerivedData-Debug
 ```
 
-La app compilada se encuentra en `build/DerivedData-Debug/Build/Products/Debug/Cellar.app`. Consulta la [guía de desarrollo](development.md) para obtener información sobre pruebas, firmas y compilaciones Release.
+La app compilada se genera en `build/DerivedData-Debug/Build/Products/Debug/Cellar.app`. Consulta las pruebas, la arquitectura y el empaquetado de versiones en la [Guía de desarrollo](development.md) y en el [Índice de documentación](README.md) (en chino).
 
-## Antes de modificar tu entorno
-
-- Los paquetes globales de npm pertenecen a una instalación concreta de Node.js. Las búsquedas y operaciones utilizan el entorno Node seleccionado; Cellar no gestiona las dependencias npm locales de los proyectos.
-- La búsqueda y los cambios de paquetes npm requieren una instalación de nvm compatible; las demás instalaciones de Node detectadas siguen siendo legibles. La configuración de usuario del registro y el mantenimiento de caché conservan sus propios requisitos. Las URL del registro admiten HTTPS sin credenciales y HTTP local en `localhost`, `127.0.0.1` o `[::1]`; no se admiten otras direcciones HTTP.
-- Cambiar la versión de Node que utiliza Cellar solo afecta a la sesión actual de Cellar, no a los terminales que ya están abiertos. Cellar gestiona entornos globales de Node/npm y no archivos `.nvmrc` por proyecto.
-- Las instalaciones y actualizaciones individuales de paquetes desde las tarjetas de la biblioteca y de la página de descubrimiento se inician directamente. La instalación de componentes del terminal, las operaciones por lotes, las desinstalaciones, las limpiezas y los cambios de configuración requieren confirmar su alcance. No se pueden detener manualmente las tareas en curso, y Cellar impide salir de la app mientras haya tareas activas.
-- La desinstalación de Casks de Homebrew también puede eliminar datos asociados confirmados previamente y cuya pertenencia al objetivo se pueda verificar. Los datos compartidos o no verificados se conservan. Las desinstalaciones de Formulae y de paquetes npm no incluyen esta limpieza de datos asociados. Cellar no ejecuta Homebrew cleanup ni elimina automáticamente dependencias huérfanas.
-- La limpieza de algunos archivos residuales requiere autorización de administrador de macOS o acceso total al disco. macOS gestiona las contraseñas; Cellar no las recopila ni instala un servicio privilegiado permanente. La autorización no garantiza que se puedan eliminar todos los archivos.
-- Las operaciones pueden completarse parcialmente. Cellar informa de los elementos completados y fallidos, sin garantizar la reversión de los cambios. No modifica `.zprofile` ni cambia tu shell de inicio de sesión.
-
-## Datos y red
-
-Cellar no tiene cuentas de usuario, telemetría ni servidores propios. Las consultas de herramientas, búsquedas, instalaciones, complementos y actualizaciones de la app contactan con servicios oficiales o con las fuentes que configures. Las consultas de Homebrew y npm también pueden escribir en sus propias cachés.
-
-Los Casks de Homebrew instalados leen primero su icono local `.app` desde `/Applications` y `~/Applications`. Cuando no hay un icono local disponible, los iconos de los Casks oficiales de Homebrew proceden de [CaskFlow](https://github.com/alielsokary/CaskFlow) a través de `cdn.jsdelivr.net`. La CDN recibe el identificador del Cask solicitado y los datos habituales de conexión. La licencia MIT de CaskFlow se incluye con la app; los logotipos de software siguen siendo propiedad de sus respectivos titulares.
-
-| Datos locales | Ubicación |
-|---|---|
-| Copias de ejecución de los Managers incluidos con la app | `~/Library/Application Support/Cellar/Managers/<version>/` |
-| Registros | `~/Library/Logs/Cellar/` |
-| Iconos de software descargados | `~/Library/Caches/com.dylanwang.Cellar/CatalogIcons/` |
-
-El nivel de registro y el periodo de conservación se configuran en Ajustes > General. Los archivos de registro no contienen los comandos sin procesar ni sus salidas stdout/stderr. Los resultados de las tareas solo se conservan durante la sesión actual.
-
-## Documentación
-
-Los documentos detallados del proyecto están actualmente en chino: [índice de documentación](README.md), [requisitos del producto](requirements/product-requirements.md), [arquitectura](architecture/macos-app-architecture.md), [guía de desarrollo](development.md) y [lista de comprobaciones manuales](manual-smoke-checklist.md).
+</details>

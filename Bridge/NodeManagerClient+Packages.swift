@@ -82,7 +82,22 @@ extension NodeManagerClient {
             guard let confirmed = plan.confirmedPackageDestination,
                   confirmed == (try packageDestination(finalEnvironment.summary))
             else { throw BridgeError.managerFailure(code: "npm-uninstall-state-changed", detail: nil) }
-            return try await execute(plan, managerDirectory: managerDirectory, environment: finalEnvironment.environment)
+            do {
+                let result = try await execute(plan, managerDirectory: managerDirectory, environment: finalEnvironment.environment)
+                return await verifyPackageUninstall(result, plan: plan, context: environment, managerDirectory: managerDirectory)
+            } catch BridgeError.managerFailure(code: "post-uninstall-state-unavailable", _) {
+                let unresolved = NodeOperationResult(
+                    operationId: "uninstall-\(plan.id.uuidString)",
+                    action: NodeAction.uninstallPackage.rawValue,
+                    subject: plan.request.subject,
+                    exitCode: 0,
+                    status: "failed",
+                    logFile: "",
+                    detail: "post-uninstall-state-unavailable",
+                    residues: nil
+                )
+                return await verifyPackageUninstall(unresolved, plan: plan, context: environment, managerDirectory: managerDirectory)
+            }
         }
         if plan.request.action == .installPackage || plan.request.action == .updatePackage {
             let changedCode = plan.request.action == .updatePackage ? "npm-update-state-changed" : "npm-install-state-changed"
@@ -156,6 +171,51 @@ extension NodeManagerClient {
         }
         return NodeOperationResult(operationId: result.operationId, action: plan.request.action.rawValue, subject: plan.request.subject,
                                    exitCode: result.exitCode, status: status, logFile: result.logFile, detail: detail, residues: result.residues)
+    }
+
+    private func verifyPackageUninstall(
+        _ result: NodeOperationResult,
+        plan: NodeActionPlan,
+        context: NodeEnvironmentContext,
+        managerDirectory: URL
+    ) async -> NodeOperationResult {
+        guard let packageName = plan.payload.packageName,
+              result.action == NodeAction.uninstallPackage.rawValue,
+              result.subject == packageName,
+              result.exitCode == 0,
+              result.detail == "post-uninstall-state-unavailable" || result.status == "warn" || result.status == "unknown",
+              result.residues == nil else {
+            return result
+        }
+        // npm 11 omits "dependencies" after removing the last matching package, so the frozen
+        // manager script reports an unverifiable post-uninstall check even when removal succeeded.
+        do {
+            let current = try await validatedPackageEnvironment(context, managerDirectory: managerDirectory, requireMatchingNPMVersion: false)
+            guard try packageDestination(current.summary) == plan.confirmedPackageDestination else { return result }
+            let inventory: NodePackageInventory = try await request("packages", managerDirectory: managerDirectory, environment: current.environment)
+            guard inventory.dependencies?[packageName] == nil else { return result }
+            let installPath = packageDirectoryURL(globalRoot: current.summary.globalRoot, packageName: packageName)
+            var entry = stat()
+            guard lstat(installPath.path, &entry) != 0, errno == ENOENT else { return result }
+            return NodeOperationResult(
+                operationId: result.operationId,
+                action: result.action,
+                subject: result.subject,
+                exitCode: 0,
+                status: "ok",
+                logFile: result.logFile,
+                detail: nil,
+                residues: nil
+            )
+        } catch {
+            return result
+        }
+    }
+
+    private func packageDirectoryURL(globalRoot: String, packageName: String) -> URL {
+        packageName.split(separator: "/").reduce(URL(filePath: globalRoot, directoryHint: .isDirectory)) { base, component in
+            base.appending(component: String(component))
+        }
     }
 
     func packageDestination(_ summary: NodeSummary) throws -> NodePackageDestination {

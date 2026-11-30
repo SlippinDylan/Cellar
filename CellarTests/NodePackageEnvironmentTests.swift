@@ -1092,4 +1092,74 @@ extension NodePackageEnvironmentTests {
         XCTAssertEqual(result.batchItemStatus, .succeeded)
         XCTAssertTrue(FileManager.default.fileExists(atPath: root.appending(path: "installed-ni").path))
     }
+
+    func testUninstallPackageResolvesWarnToSucceededWhenNPM11OmitsDependenciesAndRejectsRemainingDirectory() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "CellarNPM11Uninstall-\(UUID())")
+        let prefix = root.appending(path: "homebrew-prefix")
+        let cellarBin = prefix.appending(path: "Cellar/node/22/libexec/bin")
+        let bin = prefix.appending(path: "bin")
+        let npmBin = prefix.appending(path: "lib/node_modules/npm/bin")
+        let pkgDir = prefix.appending(path: "lib/node_modules/http-server")
+        for dir in [cellarBin, bin, npmBin, pkgDir] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        let realNode = cellarBin.appending(path: "node")
+        try Data("#!/bin/bash\nexit 0\n".utf8).write(to: realNode)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: realNode.path)
+        let npmCLI = npmBin.appending(path: "npm-cli.js")
+        try Data("#!/bin/bash\nexit 0\n".utf8).write(to: npmCLI)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: npmCLI.path)
+        try FileManager.default.createSymbolicLink(at: cellarBin.appending(path: "npm"), withDestinationURL: npmCLI)
+        try FileManager.default.createSymbolicLink(at: bin.appending(path: "node"), withDestinationURL: realNode)
+        try FileManager.default.createSymbolicLink(at: bin.appending(path: "npm"), withDestinationURL: cellarBin.appending(path: "npm"))
+
+        let managerScript = #"""
+        #!/bin/bash
+        if [ "$2" = summary ]; then
+          printf '{"ok":true,"schemaVersion":1,"command":"summary","data":{"nodePath":"\#(bin.path)/node","npmPath":"\#(bin.path)/npm","nodeVersion":"v22.14.0","npmVersion":"11.20.0","nvmLoaded":false,"globalPrefix":"\#(prefix.path)","globalRoot":"\#(prefix.path)/lib/node_modules","registry":"https://registry.npmjs.org/"}}\n'
+        elif [ "$2" = packages ]; then
+          if [ -e '\#(root.path)/uninstalled' ]; then
+            printf '%s\n' '{"ok":true,"schemaVersion":1,"command":"packages","data":{}}'
+          else
+            printf '%s\n' '{"ok":true,"schemaVersion":1,"command":"packages","data":{"dependencies":{"http-server":{"version":"14.1.1"}}}}'
+          fi
+        elif [ "$2" = config ]; then
+          printf '{"ok":true,"schemaVersion":1,"command":"config","data":{"registry":"https://registry.npmjs.org/","cache":"/fake/cache","prefix":"\#(prefix.path)","userRegistry":"","projectRegistry":"","globalRegistry":""}}\n'
+        elif [ "$2" = outdated ]; then
+          printf '%s\n' '{"ok":true,"schemaVersion":1,"command":"outdated","data":{}}'
+        elif [ "$2" = plan ] && [ "$3" = uninstall ]; then
+          printf '%s\n' '{"ok":true,"schemaVersion":1,"command":"plan","data":{"action":"uninstall","subject":"http-server","packageName":"http-server","installedVersion":"14.1.1","targetVersion":"","alreadyInstalled":true,"executeSupported":true,"executable":true}}'
+        elif [ "$2" = execute ] && [ "$3" = uninstall ]; then
+          /usr/bin/touch '\#(root.path)/uninstalled'
+          if [ ! -e '\#(root.path)/keep-pkg-dir' ]; then
+            /bin/rm -rf '\#(pkgDir.path)'
+          fi
+          printf '%s\n' '{"ok":false,"schemaVersion":1,"command":"execute","error":{"operationId":"fake-uninstall","action":"uninstall","subject":"http-server","packageName":"http-server","installedVersion":"14.1.1","exitCode":0,"status":"failed","detail":"post-uninstall-state-unavailable","logFile":"/fake/log"}}'
+          exit 1
+        else
+          exit 2
+        fi
+        """#
+        try Data(managerScript.utf8).write(to: root.appending(path: "main.sh"))
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: root.appending(path: "main.sh").path)
+
+        let resolver = NodeEnvironmentResolver(homeDirectory: root, approvedSystemPrefixes: [prefix])
+        let client = NodeManagerClient(runner: ProcessRunner(), environmentResolver: resolver)
+        let snapshot = try await client.loadSnapshot(managerDirectory: root)
+        let context = try XCTUnwrap(snapshot.packageEnvironment)
+
+        let plan = try await client.planPackage(.init(name: "http-server", environment: context), action: .uninstallPackage, managerDirectory: root)
+        try Data().write(to: root.appending(path: "keep-pkg-dir"))
+        let keptDirResult = try await client.executePackage(plan, environment: context, managerDirectory: root)
+        XCTAssertEqual(keptDirResult.batchItemStatus, .unknown)
+
+        try FileManager.default.removeItem(at: root.appending(path: "uninstalled"))
+        try FileManager.default.removeItem(at: root.appending(path: "keep-pkg-dir"))
+        let cleanPlan = try await client.planPackage(.init(name: "http-server", environment: context), action: .uninstallPackage, managerDirectory: root)
+        let succeededResult = try await client.executePackage(cleanPlan, environment: context, managerDirectory: root)
+        XCTAssertEqual(succeededResult.batchItemStatus, .succeeded)
+        XCTAssertNil(succeededResult.detail)
+    }
 }

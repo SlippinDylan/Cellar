@@ -94,6 +94,14 @@ final class AppShellTests: XCTestCase {
         ])
     }
 
+    func testEnvironmentSetupSheetShowsOfficialHomebrewLinkOnFailure() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let setupSheet = try String(contentsOf: root.appending(path: "Features/Shared/EnvironmentSetupSheet.swift"), encoding: .utf8)
+        XCTAssertTrue(setupSheet.contains("if !isRunning, action == .homebrew, let outcome, !outcome.succeeded"))
+        XCTAssertTrue(setupSheet.contains("Button(\"Homebrew Website\")"))
+        XCTAssertTrue(setupSheet.contains("openURL(dashboard.officialHomebrewURL)"))
+    }
+
     func testMenuNavigationLeavesAboutOnlyWhenOpeningSettings() {
         let model = AppModel.live()
         model.selectedSettingsCategory = .about

@@ -22,6 +22,7 @@ struct EnvironmentSetupSheet: View {
     @ObservedObject var dashboard: HomeDashboardModel
 
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.openURL) private var openURL
     @State private var isRunning = true
     @State private var hasStarted = false
     @State private var outcome: EnvironmentSetupOutcome?
@@ -62,6 +63,12 @@ struct EnvironmentSetupSheet: View {
                 }
             }
         } footer: {
+            if !isRunning, action == .homebrew, let outcome, !outcome.succeeded {
+                Button("Homebrew Website") {
+                    openURL(dashboard.officialHomebrewURL)
+                }
+                .buttonStyle(.glass)
+            }
             Spacer()
             if !isRunning {
                 Button("OK") { dismiss() }

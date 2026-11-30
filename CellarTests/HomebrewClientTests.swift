@@ -62,6 +62,7 @@ final class HomebrewClientTests: XCTestCase {
         let output = """
         Would remove: /Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz (12.3MB)
         Would remove: /Users/demo/Library/Caches/Homebrew/downloads/b (with paren) (10 files, 4.5MB)
+        Would remove: /opt/homebrew/Cellar/python@3.13/3.13.1 (1,234 files, 42.5MB)
         Would remove: /Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz (12.3MB)
         ==> This operation would free approximately 16.8MB of disk space.
         """
@@ -69,7 +70,8 @@ final class HomebrewClientTests: XCTestCase {
             try HomebrewClient.parseCleanupDryRunPaths(output),
             [
                 "/Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz",
-                "/Users/demo/Library/Caches/Homebrew/downloads/b (with paren)"
+                "/Users/demo/Library/Caches/Homebrew/downloads/b (with paren)",
+                "/opt/homebrew/Cellar/python@3.13/3.13.1"
             ]
         )
 
@@ -98,6 +100,7 @@ final class HomebrewClientTests: XCTestCase {
                           "Would remove: /cache/prefix (copy)\nsuffix (1KB)",
                           "Would remove: /cache/prefix (1KB)\nsuffix (2KB)",
                           "Would remove: /cache/prefix (1KB)\n (2KB)",
+                          "Would remove: /cache/prefix (1234,567 files, 2KB)",
                           "Would remove: /cache/prefix (1KB) "] {
             let output = "Would remove: /cache/valid (1KB)\n" + malformed
             XCTAssertThrowsError(try HomebrewClient.parseCleanupDryRunPaths(output)) {

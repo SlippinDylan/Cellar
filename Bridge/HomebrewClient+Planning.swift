@@ -605,7 +605,7 @@ extension HomebrewClient {
     }
 
     static func parseCleanupDryRunPaths(_ output: String) throws -> [String] {
-        let trailerPattern = #" \((\d+\s+files?,\s+)?\d+(\.\d+)?\s*[KMGTPE]?i?B\)$"#
+        let trailerPattern = #" \((?:(?:\d{1,3}(?:,\d{3})+|\d+)\s+files?,\s+)?\d+(\.\d+)?\s*[KMGTPE]?i?B\)$"#
         var seen = Set<String>()
         var paths: [String] = []
         for rawLine in output.split(whereSeparator: \.isNewline) {

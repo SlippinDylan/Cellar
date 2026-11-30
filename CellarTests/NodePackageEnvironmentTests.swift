@@ -1100,7 +1100,8 @@ extension NodePackageEnvironmentTests {
         let bin = prefix.appending(path: "bin")
         let npmBin = prefix.appending(path: "lib/node_modules/npm/bin")
         let pkgDir = prefix.appending(path: "lib/node_modules/http-server")
-        for dir in [cellarBin, bin, npmBin, pkgDir] {
+        let pkgBin = pkgDir.appending(path: "bin")
+        for dir in [cellarBin, bin, npmBin, pkgBin] {
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         defer { try? FileManager.default.removeItem(at: root) }
@@ -1111,9 +1112,18 @@ extension NodePackageEnvironmentTests {
         let npmCLI = npmBin.appending(path: "npm-cli.js")
         try Data("#!/bin/bash\nexit 0\n".utf8).write(to: npmCLI)
         try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: npmCLI.path)
+        let pkgCLI = pkgBin.appending(path: "http-server")
+        try Data("#!/bin/bash\nexit 0\n".utf8).write(to: pkgCLI)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pkgCLI.path)
         try FileManager.default.createSymbolicLink(at: cellarBin.appending(path: "npm"), withDestinationURL: npmCLI)
         try FileManager.default.createSymbolicLink(at: bin.appending(path: "node"), withDestinationURL: realNode)
         try FileManager.default.createSymbolicLink(at: bin.appending(path: "npm"), withDestinationURL: cellarBin.appending(path: "npm"))
+        let globalBin = bin.appending(path: "http-server")
+        try FileManager.default.createSymbolicLink(at: globalBin, withDestinationURL: pkgCLI)
+        let expectedGlobalBinPath = try XCTUnwrap(
+            FileManager.default.contentsOfDirectory(at: bin, includingPropertiesForKeys: nil)
+                .first { $0.lastPathComponent == "http-server" }
+        ).path
 
         let managerScript = #"""
         #!/bin/bash
@@ -1136,6 +1146,9 @@ extension NodePackageEnvironmentTests {
           if [ ! -e '\#(root.path)/keep-pkg-dir' ]; then
             /bin/rm -rf '\#(pkgDir.path)'
           fi
+          if [ ! -e '\#(root.path)/keep-bin-link' ]; then
+            /bin/rm -f '\#(globalBin.path)'
+          fi
           printf '%s\n' '{"ok":false,"schemaVersion":1,"command":"execute","error":{"operationId":"fake-uninstall","action":"uninstall","subject":"http-server","packageName":"http-server","installedVersion":"14.1.1","exitCode":0,"status":"failed","detail":"post-uninstall-state-unavailable","logFile":"/fake/log"}}'
           exit 1
         else
@@ -1152,14 +1165,27 @@ extension NodePackageEnvironmentTests {
 
         let plan = try await client.planPackage(.init(name: "http-server", environment: context), action: .uninstallPackage, managerDirectory: root)
         try Data().write(to: root.appending(path: "keep-pkg-dir"))
+        try Data().write(to: root.appending(path: "keep-bin-link"))
         let keptDirResult = try await client.executePackage(plan, environment: context, managerDirectory: root)
         XCTAssertEqual(keptDirResult.batchItemStatus, .unknown)
 
         try FileManager.default.removeItem(at: root.appending(path: "uninstalled"))
         try FileManager.default.removeItem(at: root.appending(path: "keep-pkg-dir"))
+        let residuePlan = try await client.planPackage(.init(name: "http-server", environment: context), action: .uninstallPackage, managerDirectory: root)
+        let brokenBinResult = try await client.executePackage(residuePlan, environment: context, managerDirectory: root)
+        XCTAssertEqual(brokenBinResult.batchItemStatus, .partiallySucceeded)
+        XCTAssertEqual(brokenBinResult.detail, "residue-detected")
+        XCTAssertEqual(brokenBinResult.residues?.bins, [expectedGlobalBinPath])
+
+        try FileManager.default.removeItem(at: root.appending(path: "uninstalled"))
+        try FileManager.default.removeItem(at: root.appending(path: "keep-bin-link"))
+        try FileManager.default.createDirectory(at: pkgBin, withIntermediateDirectories: true)
+        try Data("#!/bin/bash\nexit 0\n".utf8).write(to: pkgCLI)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: pkgCLI.path)
         let cleanPlan = try await client.planPackage(.init(name: "http-server", environment: context), action: .uninstallPackage, managerDirectory: root)
         let succeededResult = try await client.executePackage(cleanPlan, environment: context, managerDirectory: root)
         XCTAssertEqual(succeededResult.batchItemStatus, .succeeded)
         XCTAssertNil(succeededResult.detail)
+        XCTAssertNil(succeededResult.residues)
     }
 }

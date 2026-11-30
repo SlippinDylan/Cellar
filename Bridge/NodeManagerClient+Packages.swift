@@ -82,9 +82,20 @@ extension NodeManagerClient {
             guard let confirmed = plan.confirmedPackageDestination,
                   confirmed == (try packageDestination(finalEnvironment.summary))
             else { throw BridgeError.managerFailure(code: "npm-uninstall-state-changed", detail: nil) }
+            let preUninstallBinLinks = packageBinSymlinks(
+                globalPrefix: finalEnvironment.summary.globalPrefix,
+                globalRoot: finalEnvironment.summary.globalRoot,
+                packageName: plan.request.subject
+            )
             do {
                 let result = try await execute(plan, managerDirectory: managerDirectory, environment: finalEnvironment.environment)
-                return await verifyPackageUninstall(result, plan: plan, context: environment, managerDirectory: managerDirectory)
+                return await verifyPackageUninstall(
+                    result,
+                    plan: plan,
+                    context: environment,
+                    managerDirectory: managerDirectory,
+                    preUninstallBinLinks: preUninstallBinLinks
+                )
             } catch BridgeError.managerFailure(code: "post-uninstall-state-unavailable", _) {
                 let unresolved = NodeOperationResult(
                     operationId: "uninstall-\(plan.id.uuidString)",
@@ -96,7 +107,13 @@ extension NodeManagerClient {
                     detail: "post-uninstall-state-unavailable",
                     residues: nil
                 )
-                return await verifyPackageUninstall(unresolved, plan: plan, context: environment, managerDirectory: managerDirectory)
+                return await verifyPackageUninstall(
+                    unresolved,
+                    plan: plan,
+                    context: environment,
+                    managerDirectory: managerDirectory,
+                    preUninstallBinLinks: preUninstallBinLinks
+                )
             }
         }
         if plan.request.action == .installPackage || plan.request.action == .updatePackage {
@@ -177,7 +194,8 @@ extension NodeManagerClient {
         _ result: NodeOperationResult,
         plan: NodeActionPlan,
         context: NodeEnvironmentContext,
-        managerDirectory: URL
+        managerDirectory: URL,
+        preUninstallBinLinks: [(path: String, rawDestination: String)]
     ) async -> NodeOperationResult {
         guard let packageName = plan.payload.packageName,
               result.action == NodeAction.uninstallPackage.rawValue,
@@ -197,6 +215,34 @@ extension NodeManagerClient {
             let installPath = packageDirectoryURL(globalRoot: current.summary.globalRoot, packageName: packageName)
             var entry = stat()
             guard lstat(installPath.path, &entry) != 0, errno == ENOENT else { return result }
+            var residueBins: [String] = []
+            for link in preUninstallBinLinks {
+                var linkStat = stat()
+                if lstat(link.path, &linkStat) != 0 {
+                    guard errno == ENOENT else { return result }
+                    continue
+                }
+                guard (linkStat.st_mode & S_IFMT) == S_IFLNK,
+                      let currentDestination = try? FileManager.default.destinationOfSymbolicLink(atPath: link.path),
+                      currentDestination == link.rawDestination else {
+                    return result
+                }
+                var targetStat = stat()
+                guard stat(link.path, &targetStat) != 0, errno == ENOENT else { return result }
+                residueBins.append(link.path)
+            }
+            if !residueBins.isEmpty {
+                return NodeOperationResult(
+                    operationId: result.operationId,
+                    action: result.action,
+                    subject: result.subject,
+                    exitCode: 0,
+                    status: "warn",
+                    logFile: result.logFile,
+                    detail: "residue-detected",
+                    residues: .init(directories: [], bins: residueBins.sorted())
+                )
+            }
             return NodeOperationResult(
                 operationId: result.operationId,
                 action: result.action,
@@ -210,6 +256,38 @@ extension NodeManagerClient {
         } catch {
             return result
         }
+    }
+
+    private func packageBinSymlinks(
+        globalPrefix: String,
+        globalRoot: String,
+        packageName: String
+    ) -> [(path: String, rawDestination: String)] {
+        let binDirectory = URL(filePath: globalPrefix, directoryHint: .isDirectory).appending(path: "bin", directoryHint: .isDirectory)
+        guard let entries = try? FileManager.default.contentsOfDirectory(at: binDirectory, includingPropertiesForKeys: nil) else {
+            return []
+        }
+        let canonicalInstallPath = packageDirectoryURL(globalRoot: globalRoot, packageName: packageName)
+            .resolvingSymlinksInPath()
+            .standardizedFileURL
+            .path
+        var matches: [(path: String, rawDestination: String)] = []
+        for entryURL in entries {
+            var entryStat = stat()
+            guard lstat(entryURL.path, &entryStat) == 0,
+                  (entryStat.st_mode & S_IFMT) == S_IFLNK,
+                  let rawDestination = try? FileManager.default.destinationOfSymbolicLink(atPath: entryURL.path) else {
+                continue
+            }
+            let targetURL = rawDestination.hasPrefix("/")
+                ? URL(filePath: rawDestination)
+                : URL(filePath: rawDestination, relativeTo: binDirectory)
+            let resolvedTarget = targetURL.resolvingSymlinksInPath().standardizedFileURL.path
+            if resolvedTarget == canonicalInstallPath || resolvedTarget.hasPrefix(canonicalInstallPath + "/") {
+                matches.append((path: entryURL.path, rawDestination: rawDestination))
+            }
+        }
+        return matches
     }
 
     private func packageDirectoryURL(globalRoot: String, packageName: String) -> URL {

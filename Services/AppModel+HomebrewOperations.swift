@@ -4,7 +4,13 @@ extension AppModel {
     @discardableResult
     func installNodeWithHomebrew() async -> Bool {
         homebrewOperationError = nil
-        guard !isBusy, homebrew?.isInstalled == true else {
+        await waitForActiveRefresh()
+        guard !Task.isCancelled else { return false }
+        if homebrew?.isInstalled != true || !homebrewActionIsAvailable(.install) {
+            await ensureRefreshed()
+        }
+        guard !Task.isCancelled else { return false }
+        guard !isBusy, homebrew?.isInstalled == true, homebrewActionIsAvailable(.install) else {
             homebrewOperationError = String(localized: ActivityItemReason.stateUnavailable.message)
             return false
         }
@@ -19,7 +25,7 @@ extension AppModel {
             }
             await executeHomebrewAction(plan)
             if case .succeeded = homebrewActionResult?.outcome {
-                await refresh()
+                await ensureRefreshed()
                 if node != nil {
                     return true
                 }

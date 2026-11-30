@@ -305,6 +305,155 @@ final class ToolsDirectOperationTests: XCTestCase {
         XCTAssertEqual(fixture.model.shellPlan?.id, newerShell.id)
     }
 
+    @MainActor
+    private func makeHomebrewNodeSetupModel(root: URL, initialBrewDelayGate: URL? = nil, refreshCountLog: URL? = nil) throws -> AppModel {
+        let runtime = root.appending(path: "Cellar/Managers/\(ManagerSnapshotInstaller.snapshotVersion)")
+        let bin = root.appending(path: ".nvm/versions/node/v22.0.0/bin")
+        let alias = root.appending(path: ".nvm/alias")
+        for dir in [runtime.appending(path: "node-manager"), runtime.appending(path: "homebrew-manager"),
+                    runtime.appending(path: "zsh-manager"), bin, alias] {
+            try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        }
+        try "v22.0.0".write(to: alias.appending(path: "default"), atomically: true, encoding: .utf8)
+
+        let gateBlock = initialBrewDelayGate.map { gate in
+            #"""
+              if [ -e '\#(gate.path)' ]; then
+                /usr/bin/touch '\#(root.path)/refresh-entered'
+                while [ -e '\#(gate.path)' ]; do /bin/sleep 0.02; done
+              fi
+            """#
+        } ?? ""
+        let countBlock = refreshCountLog.map { log in
+            #"  printf 'info\n' >> '\#(log.path)'"#
+        } ?? ""
+
+        let brewURL = bin.appending(path: "brew")
+        let brewScript = #"""
+        #!/bin/bash
+        case "$*" in
+          "--version") printf '%s\n' 'Homebrew 5.0.0' ;;
+          "-p") printf '%s\n' '/Library/Developer/CommandLineTools' ;;
+          "--prefix") printf '%s\n' '/opt/homebrew' ;;
+          "--repository") printf '%s\n' '/opt/homebrew' ;;
+          "--cache") printf '%s\n' '/opt/homebrew/Caches' ;;
+          "--cellar") printf '%s\n' '/opt/homebrew/Cellar' ;;
+          "config") printf '%s\n' 'HOMEBREW_VERSION: 5.0.0' ;;
+          "tap-info --installed --json=v1") printf '%s\n' '[]' ;;
+          "outdated --json=v2") printf '%s\n' '{"formulae":[],"casks":[]}' ;;
+          "info --json=v2 --installed")
+        \#(countBlock)
+        \#(gateBlock)
+            if [ -f '\#(root.path)/node-installed' ]; then
+              printf '%s\n' '{"formulae":[{"name":"node","full_name":"node","tap":"homebrew/core","desc":"Platform","homepage":null,"versions":{"stable":"22.0.0","head":null},"installed":[{"version":"22.0.0"}],"dependencies":[],"pinned":false,"deprecated":false,"disabled":false}],"casks":[]}'
+            else
+              printf '%s\n' '{"formulae":[],"casks":[]}'
+            fi
+            ;;
+          "info --json=v2 --formula node")
+            installed='[]'
+            [ ! -f '\#(root.path)/node-installed' ] || installed='[{"version":"22.0.0"}]'
+            printf '{"formulae":[{"name":"node","full_name":"node","tap":"homebrew/core","desc":"Platform","homepage":null,"versions":{"stable":"22.0.0","head":null},"installed":%s,"dependencies":[],"pinned":false,"deprecated":false,"disabled":false}],"casks":[]}\n' "$installed"
+            ;;
+          "install --formula node")
+            /usr/bin/touch '\#(root.path)/node-installed'
+            printf '%s\n' 'installed node'
+            ;;
+          *) exit 64 ;;
+        esac
+        """#
+        try Data(brewScript.utf8).write(to: brewURL)
+        try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: brewURL.path)
+
+        let nodeManager = #"""
+        #!/bin/bash
+        case "$2" in
+          summary)
+            if [ -f '\#(root.path)/node-installed' ]; then
+              printf '{"ok":true,"schemaVersion":1,"command":"summary","data":{"nodePath":"\#(bin.path)/node","npmPath":"\#(bin.path)/npm","nodeVersion":"v22.0.0","npmVersion":"10.0.0","nvmLoaded":false,"globalPrefix":"\#(root.path)/prefix","globalRoot":"\#(root.path)/prefix/lib","registry":"https://registry.npmjs.org/"}}\n'
+            else
+              printf '{"ok":true,"schemaVersion":1,"command":"summary","data":{"nodePath":"","npmPath":"","nodeVersion":"","npmVersion":"","nvmLoaded":false,"globalPrefix":"","globalRoot":"","registry":""}}\n'
+            fi
+            ;;
+          packages)
+            [ -f '\#(root.path)/node-installed' ] || { printf '%s\n' '{"code":"missing-dependency","dependencies":["npm"]}'; exit 1; }
+            printf '%s\n' '{"ok":true,"schemaVersion":1,"command":"packages","data":{"dependencies":{}}}'
+            ;;
+          config)
+            [ -f '\#(root.path)/node-installed' ] || { printf '%s\n' '{"code":"missing-dependency","dependencies":["npm"]}'; exit 1; }
+            printf '{"ok":true,"schemaVersion":1,"command":"config","data":{"registry":"https://registry.npmjs.org/","cache":"\#(root.path)/.npm","prefix":"\#(root.path)/prefix","userRegistry":"","projectRegistry":"","globalRegistry":""}}\n'
+            ;;
+          logs) printf '%s\n' '{"ok":true,"schemaVersion":1,"command":"logs","data":[]}' ;;
+          *) exit 2 ;;
+        esac
+        """#
+        try Data(nodeManager.utf8).write(to: runtime.appending(path: "node-manager/main.sh"))
+        for file in [runtime.appending(path: "homebrew-manager/main.sh"), runtime.appending(path: "zsh-manager/omz-manager.sh"),
+                     runtime.appending(path: "zsh-manager/app-json.sh"), bin.appending(path: "node"), bin.appending(path: "npm")] {
+            try Data("#!/bin/bash\nexit 0\n".utf8).write(to: file)
+            try FileManager.default.setAttributes([.posixPermissions: 0o755], ofItemAtPath: file.path)
+        }
+
+        let runner = ProcessRunner()
+        let resolver = NodeEnvironmentResolver(homeDirectory: root)
+        let service = SystemProbeService(
+            runner: runner,
+            installer: ManagerSnapshotInstaller(applicationSupportDirectory: root),
+            nodeClient: NodeManagerClient(runner: runner, environmentResolver: resolver),
+            shellClient: ShellManagerClient(runner: runner, environmentResolver: .init(homeDirectory: root)),
+            environmentResolver: resolver
+        )
+        return AppModel(service: service, operationStore: OperationStore())
+    }
+
+    @MainActor
+    func testInstallNodeWithHomebrewRefreshesStalePreInstallStateAndDetectsInstalledNode() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "CellarHomebrewNodeSetup-\(UUID())")
+        defer { try? FileManager.default.removeItem(at: root) }
+        let model = try makeHomebrewNodeSetupModel(root: root)
+        XCTAssertNil(model.homebrew)
+        XCTAssertNil(model.node)
+
+        let installed = await model.installNodeWithHomebrew()
+        XCTAssertTrue(installed)
+        XCTAssertNil(model.homebrewOperationError)
+        XCTAssertEqual(model.homebrew?.isInstalled, true)
+        XCTAssertEqual(model.node?.summary.nodeVersion, "v22.0.0")
+    }
+
+    @MainActor
+    func testInstallNodeWithHomebrewWaitsForActiveRefreshOnceAndCancelledWaiterDoesNotStartNewRefresh() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "CellarHomebrewConcurrentRefresh-\(UUID())")
+        let gate = root.appending(path: "hold-refresh")
+        let entered = root.appending(path: "refresh-entered")
+        let refreshLog = root.appending(path: "refresh-calls.log")
+        let model = try makeHomebrewNodeSetupModel(root: root, initialBrewDelayGate: gate, refreshCountLog: refreshLog)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Data().write(to: gate)
+        let refreshTask = Task { await model.refresh() }
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: entered.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: entered.path))
+        XCTAssertTrue(model.isRefreshing)
+
+        let cancelledWaiter = Task { await model.ensureRefreshed() }
+        cancelledWaiter.cancel()
+        let installTask = Task { await model.installNodeWithHomebrew() }
+
+        try FileManager.default.removeItem(at: gate)
+        await refreshTask.value
+        await cancelledWaiter.value
+        let installed = await installTask.value
+
+        XCTAssertTrue(installed)
+        XCTAssertEqual(model.node?.summary.nodeVersion, "v22.0.0")
+        let calls = try String(contentsOf: refreshLog, encoding: .utf8).split(separator: "\n")
+        // 1 initial refresh + 1 post-action Homebrew reload inside executeHomebrewAction + 1 final ensureRefreshed.
+        XCTAssertEqual(calls.count, 3)
+    }
+
     static func tapPlan(action: HomebrewAction = .addTap) -> HomebrewActionPlan {
         .init(id: UUID(), action: action, targets: [], tapName: "fixture/tap", dependencies: [], dependents: [], artifacts: [], residualPaths: [], associatedPackages: [], generatedAt: Date(), stateFingerprint: nil)
     }

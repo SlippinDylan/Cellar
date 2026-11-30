@@ -77,6 +77,7 @@ final class AppModel: ObservableObject {
     var activeOutdatedRefreshID: UUID?
     var homeBackgroundOwner: (refreshedAt: Date, task: Task<Bool, Never>)?
     var latestHomeBackgroundRequestID: UUID?
+    private var activeRefreshTask: Task<Void, Never>?
 
     init(
         service: SystemProbeService,
@@ -157,7 +158,33 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() async {
-        guard !isBusy else { return }
+        guard !isBusy, !Task.isCancelled else { return }
+        let refreshTask = Task { @MainActor in
+            await self.performRefresh()
+        }
+        activeRefreshTask = refreshTask
+        await withTaskCancellationHandler {
+            await refreshTask.value
+        } onCancel: {
+            refreshTask.cancel()
+        }
+        if activeRefreshTask == refreshTask {
+            activeRefreshTask = nil
+        }
+    }
+
+    func waitForActiveRefresh() async {
+        guard !Task.isCancelled, let activeRefreshTask else { return }
+        await activeRefreshTask.value
+    }
+
+    func ensureRefreshed() async {
+        await waitForActiveRefresh()
+        guard !isBusy, !Task.isCancelled else { return }
+        await refresh()
+    }
+
+    private func performRefresh() async {
         invalidateHomeUpdates()
         isRefreshing = true
         errorMessages = []

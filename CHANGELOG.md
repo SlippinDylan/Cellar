@@ -4,6 +4,25 @@ All notable user-facing changes to Cellar are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.4] - 2026-11-30
+
+### Added
+
+- Added Homebrew cache cleanup with dry-run preview, per-item disk usage estimates, download reference checks, and partial-completion tracking.
+- Added custom cache and backup directory selection for Zsh file tidying, plus static read-only previews for Oh My Zsh themes.
+- Split Environment and Maintenance into dedicated sidebar destinations, merged About into Settings, flattened Library scope tabs, and moved Batch Install into the Discover toolbar.
+
+### Improved
+
+- Unified npm Cache verification and cleanup into a single verify-then-clean flow, with accurate non-empty `_cacache` disk usage previews and without exposing internal manager log retention controls.
+- Updated eight-language localization coverage and automated localization validation across all presentation views.
+
+### Fixed
+
+- Hardened Homebrew cache cleanup against symlinked or newly referenced downloads, thousands-separated file counts in `brew cleanup -n` output, and mid-run cancellations.
+- Hardened Zsh file tidying and Oh My Zsh plugin updates with safe directory descriptor checks, atomic `0o600` backups, case-insensitive reserved path guards, clean cancellation rollback, and delta-based plugin merging.
+- Shared a single package update queue across Library and Discover, tracked modal presentation on the Settings diagnostics sheet, locked running maintenance checks against dismissal, and added the official Homebrew website link when Homebrew setup fails.
+
 ## [0.1.0-beta.3] - 2026-11-27
 
 ### Improved

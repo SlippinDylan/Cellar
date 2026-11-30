@@ -44,6 +44,30 @@ final class ToolsDirectOperationTests: XCTestCase {
         }
     }
 
+    func testNpmCachePreviewMeasuresOnlyExistingNonemptyContentCaches() throws {
+        let files = FileManager.default
+        let root = files.temporaryDirectory.appending(path: "CellarCachePreview-\(UUID())")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: root) }
+
+        for name in ["_npx", "_logs"] {
+            let sibling = root.appending(path: name)
+            try files.createDirectory(at: sibling, withIntermediateDirectories: false)
+            try Data(repeating: 1, count: 32768).write(to: sibling.appending(path: "retained"))
+        }
+        XCTAssertTrue(NodeMaintenanceSheet.npmCachePreview(cacheRoots: [root.path]).isEmpty)
+
+        let cache = root.appending(path: "_cacache")
+        try files.createDirectory(at: cache, withIntermediateDirectories: false)
+        XCTAssertTrue(NodeMaintenanceSheet.npmCachePreview(cacheRoots: [root.path]).isEmpty)
+
+        try Data(repeating: 2, count: 8192).write(to: cache.appending(path: "download"))
+        let expectedBytes = try XCTUnwrap(CleanupDiskUsage.estimatedBytes(at: cache.path))
+        XCTAssertGreaterThan(expectedBytes, 0)
+        let preview = NodeMaintenanceSheet.npmCachePreview(cacheRoots: [root.appending(path: "_npx").path, root.path])
+        XCTAssertEqual(preview, [CleanupTargetItem(path: cache.path, estimatedBytes: expectedBytes)])
+    }
+
     func testShellRefreshRetainsLastSnapshotOnFailureAndClearsFailureAfterRecovery() async throws {
         let fixture = try ToolsDirectFixture()
         defer { fixture.remove() }

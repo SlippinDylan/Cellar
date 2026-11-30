@@ -81,6 +81,19 @@ final class AppShellTests: XCTestCase {
         XCTAssertFalse(commands.contains("openSettings"))
     }
 
+    func testSettingsDiagnosticsTracksModalPresentationUntilDismissal() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let logging = try String(contentsOf: root.appending(path: "Features/Settings/LoggingSettingsView.swift"), encoding: .utf8)
+        let sheet = try XCTUnwrap(logging.range(of: ".sheet(isPresented: $showsDiagnostics) {"))
+        let content = logging[sheet.upperBound...].split(separator: "\n").prefix(3)
+            .map { $0.trimmingCharacters(in: .whitespaces) }
+        XCTAssertEqual(content, [
+            "ActivityDiagnosticsView(store: model.activityDiagnostics, initialSelection: nil, clipboard: .live)",
+            ".onAppear { model.beginModalPresentation() }",
+            ".onDisappear { model.endModalPresentation() }"
+        ])
+    }
+
     func testMenuNavigationLeavesAboutOnlyWhenOpeningSettings() {
         let model = AppModel.live()
         model.selectedSettingsCategory = .about

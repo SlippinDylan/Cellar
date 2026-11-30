@@ -419,15 +419,22 @@ final class LibraryTests: XCTestCase {
         }
     }
 
-    func testLibraryObservesTheWindowOwnedQueueAcrossPageChanges() throws {
+    func testLibraryAndDiscoverObserveTheSameWindowOwnedUpdateQueue() throws {
         let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
         let window = try String(contentsOf: root.appending(path: "Features/AppRootView.swift"), encoding: .utf8)
         let library = try String(contentsOf: root.appending(path: "Features/Library/LibraryView.swift"), encoding: .utf8)
-        XCTAssertTrue(window.contains("@StateObject private var libraryUpdates: PackageUpdatesModel"))
-        XCTAssertTrue(window.contains("LibraryView(model: model, uninstall: uninstall, updates: libraryUpdates"))
-        XCTAssertTrue(library.contains("@ObservedObject private var updates: PackageUpdatesModel"))
-        XCTAssertFalse(library.contains("cancelPendingQueue()"))
-        XCTAssertFalse(window.contains("libraryUpdates.cancelPendingQueue()"))
+        let discover = try String(contentsOf: root.appending(path: "Features/Discover/DiscoverView.swift"), encoding: .utf8)
+        XCTAssertTrue(window.contains("@StateObject private var packageUpdates: PackageUpdatesModel"))
+        XCTAssertEqual(window.components(separatedBy: "PackageUpdatesModel(model: model)").count - 1, 1)
+        XCTAssertTrue(window.contains("LibraryView(model: model, uninstall: uninstall, updates: packageUpdates"))
+        let discoverView = try XCTUnwrap(window.range(of: "DiscoverView("))
+        let arguments = window[discoverView.upperBound...].prefix { $0 != ")" }
+        XCTAssertTrue(arguments.contains("updates: packageUpdates"))
+        for page in [library, discover] {
+            XCTAssertTrue(page.contains("@ObservedObject private var updates: PackageUpdatesModel"))
+            XCTAssertFalse(page.contains("cancelPendingQueue()"))
+        }
+        XCTAssertFalse(window.contains("packageUpdates.cancelPendingQueue()"))
     }
 
     func testProviderSummariesReportFailuresWithCachedSnapshots() {

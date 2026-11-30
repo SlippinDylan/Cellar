@@ -426,10 +426,12 @@ struct NodeMaintenanceSheet: View {
             return
         }
         if let plan = model.nodePlan, plan.request == action.request {
-            let paths = action == .logs ? plan.maintenanceCandidates : (plan.payload.paths ?? [])
-            let includeSizes = action != .orphanBins
-            let measureTask = Task.detached(priority: .utility) {
-                CleanupDiskUsage.measure(paths: paths, includeSizes: includeSizes)
+            let measureTask = Task.detached(priority: .utility) { [action] in
+                if action == .npmCache {
+                    return Self.npmCachePreview(cacheRoots: plan.payload.paths ?? [])
+                }
+                let paths = action == .logs ? plan.maintenanceCandidates : (plan.payload.paths ?? [])
+                return CleanupDiskUsage.measure(paths: paths, includeSizes: action != .orphanBins)
             }
             let measured = await withTaskCancellationHandler {
                 await measureTask.value
@@ -450,6 +452,16 @@ struct NodeMaintenanceSheet: View {
                 message: String(localized: ActivityItemReason.preparationFailed.message)
             )
         }
+    }
+
+    nonisolated static func npmCachePreview(cacheRoots: [String]) -> [CleanupTargetItem] {
+        let paths = cacheRoots.compactMap { root -> String? in
+            let cache = URL(filePath: root).appending(component: "_cacache", directoryHint: .isDirectory)
+            guard FileManager.default.fileExists(atPath: cache.path) else { return nil }
+            let values = try? cache.resourceValues(forKeys: [.directoryEntryCountKey])
+            return values?.directoryEntryCount == 0 ? nil : cache.path
+        }
+        return CleanupDiskUsage.measure(paths: paths)
     }
 
     private func execute(_ plan: NodeActionPlan) async {

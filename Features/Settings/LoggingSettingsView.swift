@@ -3,7 +3,7 @@ import SwiftUI
 
 struct LoggingSettingsView: View {
     @ObservedObject var store: FileLogStore
-    let diagnostics: ActivityDiagnosticsStore
+    let model: AppModel
     @State private var openFailed = false
     @State private var showsDiagnostics = false
 
@@ -79,7 +79,9 @@ struct LoggingSettingsView: View {
             }
         }
         .sheet(isPresented: $showsDiagnostics) {
-            ActivityDiagnosticsView(store: diagnostics, initialSelection: nil, clipboard: .live)
+            ActivityDiagnosticsView(store: model.activityDiagnostics, initialSelection: nil, clipboard: .live)
+                .onAppear { model.beginModalPresentation() }
+                .onDisappear { model.endModalPresentation() }
         }
     }
 }

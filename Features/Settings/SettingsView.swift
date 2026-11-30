@@ -76,7 +76,9 @@ struct SettingsView: View {
                 .frame(minHeight: AppLayout.minimumControlRowHeight)
             }
             FullDiskAccessSettingsView()
-            if let logStore = model.logStore { LoggingSettingsView(store: logStore, diagnostics: model.activityDiagnostics) }
+            if let logStore = model.logStore {
+                LoggingSettingsView(store: logStore, model: model)
+            }
         }
     }
 

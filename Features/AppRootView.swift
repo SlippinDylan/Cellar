@@ -4,10 +4,9 @@ struct AppRootView: View {
     @FocusedValue(\.discoverToolbar) private var discoverToolbar
     @FocusedValue(\.libraryTabs) private var libraryTabs
     @StateObject private var uninstall: LibraryUninstallModel
-    @StateObject private var libraryUpdates: PackageUpdatesModel
+    @StateObject private var packageUpdates: PackageUpdatesModel
     @StateObject private var discoverSearch: DiscoverSearchModel
     @StateObject private var discoverInstallation: DiscoverInstallationModel
-    @StateObject private var discoverUpdates: PackageUpdatesModel
     @State private var parentWindowHeight: CGFloat?
     @ObservedObject var model: AppModel
     @ObservedObject private var operationStore: OperationStore
@@ -26,10 +25,9 @@ struct AppRootView: View {
     init(model: AppModel, updateController: ApplicationUpdateController, uninstall: LibraryUninstallModel) {
         self.model = model
         _uninstall = StateObject(wrappedValue: uninstall)
-        _libraryUpdates = StateObject(wrappedValue: PackageUpdatesModel(model: model))
+        _packageUpdates = StateObject(wrappedValue: PackageUpdatesModel(model: model))
         _discoverSearch = StateObject(wrappedValue: DiscoverSearchModel(dependencies: .live(service: model.service), operationStore: model.operationStore))
         _discoverInstallation = StateObject(wrappedValue: DiscoverInstallationModel(model: model))
-        _discoverUpdates = StateObject(wrappedValue: PackageUpdatesModel(model: model))
         self.updateController = updateController
         operationStore = model.operationStore
     }
@@ -417,7 +415,7 @@ struct AppRootView: View {
         case .home:
             HomeView(model: model)
         case .library:
-            LibraryView(model: model, uninstall: uninstall, updates: libraryUpdates,
+            LibraryView(model: model, uninstall: uninstall, updates: packageUpdates,
                         query: $libraryQuery, searchFocusRequest: $librarySearchFocusRequest)
         case .discover:
             DiscoverView(
@@ -425,7 +423,7 @@ struct AppRootView: View {
                 uninstall: uninstall,
                 search: discoverSearch,
                 installation: discoverInstallation,
-                updates: discoverUpdates,
+                updates: packageUpdates,
                 scope: $discoverScope,
                 query: $discoverQuery
             )

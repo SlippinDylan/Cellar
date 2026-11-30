@@ -25,8 +25,8 @@ struct LibraryUninstallConfirmation: View {
             .clipped()
             VStack(alignment: .leading, spacing: 0) {
                 Divider()
-                VStack(alignment: .leading, spacing: 8) {
-                    if let removal, !removal.warnings.isEmpty {
+                HStack(alignment: .center, spacing: 12) {
+                    if !uninstall.hasFinished, let removal, !removal.warnings.isEmpty {
                         VStack(alignment: .leading, spacing: 4) {
                             ForEach(Array(removal.warnings.enumerated()), id: \.offset) { _, warning in
                                 Label {
@@ -40,33 +40,31 @@ struct LibraryUninstallConfirmation: View {
                             }
                         }
                     }
-                    HStack(alignment: .center, spacing: 12) {
-                        Spacer(minLength: 0)
-                        if uninstall.hasFinished {
-                            Button("OK", action: uninstall.dismissConfirmation)
-                                .fixedSize()
-                                .buttonStyle(.glassProminent)
-                                .tint(.blue)
-                                .keyboardShortcut(.defaultAction)
-                        } else if uninstall.isExecuting {
-                            Button {} label: { Text("Uninstalling") }
-                                .fixedSize()
-                                .buttonStyle(.glassProminent)
-                                .tint(.red)
-                                .disabled(true)
-                        } else {
-                            Button("Cancel", role: .cancel, action: uninstall.dismissConfirmation)
-                                .fixedSize()
-                                .keyboardShortcut(.cancelAction)
-                            Button("Uninstall", role: .destructive) {
-                                if removal != nil, executionHeight == nil { executionHeight = presentationHeight }
-                                Task { await uninstall.confirmUninstall() }
-                            }
+                    Spacer(minLength: 0)
+                    if uninstall.hasFinished {
+                        Button("OK", action: uninstall.dismissConfirmation)
+                            .fixedSize()
+                            .buttonStyle(.glassProminent)
+                            .tint(.blue)
+                            .keyboardShortcut(.defaultAction)
+                    } else if uninstall.isExecuting {
+                        Button {} label: { Text("Uninstalling") }
                             .fixedSize()
                             .buttonStyle(.glassProminent)
                             .tint(.red)
-                            .disabled(uninstall.isPreparing || plan == nil || plan?.executableCount == 0 || uninstall.isExecuting)
+                            .disabled(true)
+                    } else {
+                        Button("Cancel", role: .cancel, action: uninstall.dismissConfirmation)
+                            .fixedSize()
+                            .keyboardShortcut(.cancelAction)
+                        Button("Uninstall", role: .destructive) {
+                            if removal != nil, executionHeight == nil { executionHeight = presentationHeight }
+                            Task { await uninstall.confirmUninstall() }
                         }
+                        .fixedSize()
+                        .buttonStyle(.glassProminent)
+                        .tint(.red)
+                        .disabled(uninstall.isPreparing || plan == nil || plan?.executableCount == 0 || uninstall.isExecuting)
                     }
                 }
                 .buttonStyle(.bordered)

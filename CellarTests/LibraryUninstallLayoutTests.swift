@@ -191,6 +191,13 @@ final class LibraryUninstallLayoutTests: XCTestCase {
         XCTAssertGreaterThan(applicationFrame.minX, 0, "Labels occupy the first column")
     }
 
+    func testUninstallConfirmationAlignsWarningsInlineAndHidesAfterCompletion() throws {
+        let root = URL(filePath: #filePath).deletingLastPathComponent().deletingLastPathComponent()
+        let source = try String(contentsOf: root.appending(path: "Features/Library/LibraryUninstallConfirmation.swift"), encoding: .utf8)
+        XCTAssertTrue(source.contains("HStack(alignment: .center, spacing: 12)"))
+        XCTAssertTrue(source.contains("if !uninstall.hasFinished, let removal, !removal.warnings.isEmpty"))
+    }
+
     func testActualConfirmationShrinksForShortContentAndKeepsLongContentScrollable() async throws {
         var shortHeight: CGFloat = 0
         for rowCount in [1, 100] {

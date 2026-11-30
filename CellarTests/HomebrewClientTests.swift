@@ -61,12 +61,12 @@ final class HomebrewClientTests: XCTestCase {
     func testCleanupDryRunParserAndDiskUsageMeasureHandleSizesSymlinksAndDedup() throws {
         let output = """
         Would remove: /Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz (12.3MB)
-        Would remove: /Users/demo/Library/Caches/Homebrew/downloads/b (with paren) (4.5MB)
+        Would remove: /Users/demo/Library/Caches/Homebrew/downloads/b (with paren) (10 files, 4.5MB)
         Would remove: /Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz (12.3MB)
         ==> This operation would free approximately 16.8MB of disk space.
         """
         XCTAssertEqual(
-            HomebrewClient.parseCleanupDryRunPaths(output),
+            try HomebrewClient.parseCleanupDryRunPaths(output),
             [
                 "/Users/demo/Library/Caches/Homebrew/downloads/a--1.0.tar.gz",
                 "/Users/demo/Library/Caches/Homebrew/downloads/b (with paren)"
@@ -93,6 +93,74 @@ final class HomebrewClientTests: XCTestCase {
         XCTAssertNil(items[2].estimatedBytes)
     }
 
+    func testCleanupRejectsAnyRemovalLineWithoutATrailer() {
+        for malformed in ["Would remove: /cache/prefix", "Would remove: /cache/prefix\nsuffix (1KB)",
+                          "Would remove: /cache/prefix (copy)\nsuffix (1KB)",
+                          "Would remove: /cache/prefix (1KB)\nsuffix (2KB)",
+                          "Would remove: /cache/prefix (1KB)\n (2KB)",
+                          "Would remove: /cache/prefix (1KB) "] {
+            let output = "Would remove: /cache/valid (1KB)\n" + malformed
+            XCTAssertThrowsError(try HomebrewClient.parseCleanupDryRunPaths(output)) {
+                guard case HomebrewClientError.scanIncomplete = $0 else { return XCTFail("Expected incomplete scan") }
+            }
+        }
+    }
+
+    func testCleanupIncludesOnlyDownloadsExclusivelyReferencedByConfirmedLinks() async throws {
+        let fixture = try FakeBrewFixture()
+        defer { fixture.remove() }
+        let cache = fixture.directoryURL.appending(path: "Library/Caches/Homebrew")
+        let nested = cache.appending(path: "Cask/nested")
+        let downloads = cache.appending(path: "downloads")
+        for directory in [nested, downloads] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        let exclusive = downloads.appending(path: "exclusive")
+        let shared = downloads.appending(path: "shared")
+        for file in [exclusive, shared] { try Data("archive".utf8).write(to: file) }
+        let first = cache.appending(path: "first")
+        let second = nested.appending(path: "second")
+        let stale = cache.appending(path: "stale")
+        let keep = nested.appending(path: "keep")
+        try FileManager.default.createSymbolicLink(at: first, withDestinationURL: exclusive)
+        try FileManager.default.createSymbolicLink(atPath: second.path, withDestinationPath: "../../downloads/exclusive")
+        try FileManager.default.createSymbolicLink(at: stale, withDestinationURL: shared)
+        try FileManager.default.createSymbolicLink(at: keep, withDestinationURL: shared)
+        try fixture.setCleanupPaths([shared, first, second, stale])
+
+        let plan = try await fixture.client.planCleanup()
+        XCTAssertEqual(plan.entries.map(\.path), [first.path, second.path, stale.path, exclusive.path])
+        XCTAssertEqual(plan.entries.last?.fingerprint, try CaskRemovalFileSystem.fingerprint(exclusive.path))
+        let result = try await fixture.client.executeCleanup(plan)
+        XCTAssertEqual(result.removedCount, 4)
+        for url in [first, second, stale, exclusive] { XCTAssertFalse(CaskRemovalFileSystem.exists(url.path)) }
+        XCTAssertEqual(try Data(contentsOf: keep), Data("archive".utf8))
+    }
+
+    func testCleanupRetainsArchiveWhenAReferenceAppearsDuringRemoval() async throws {
+        let fixture = try FakeBrewFixture()
+        defer { fixture.remove() }
+        let cache = fixture.directoryURL.appending(path: "Library/Caches/Homebrew")
+        let downloads = cache.appending(path: "downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+        let archive = downloads.appending(path: "archive")
+        let stale = cache.appending(path: "stale")
+        let keep = cache.appending(path: "keep")
+        try Data("archive".utf8).write(to: archive)
+        try FileManager.default.createSymbolicLink(at: stale, withDestinationURL: archive)
+        try fixture.setCleanupPaths([stale])
+        let plan = try await fixture.client.planCleanup()
+        let result = try await fixture.client.executeCleanup(plan) {
+            if !CaskRemovalFileSystem.exists(keep.path) {
+                try FileManager.default.createSymbolicLink(at: keep, withDestinationURL: archive)
+            }
+        }
+        XCTAssertEqual(result.removedCount, 1)
+        XCTAssertEqual(result.remainingCount, 1)
+        XCTAssertFalse(CaskRemovalFileSystem.exists(stale.path))
+        XCTAssertEqual(try Data(contentsOf: keep), Data("archive".utf8))
+    }
+
     func testConfirmedCleanupRemovesOnlyCacheLeaves() async throws {
         let fixture = try FakeBrewFixture()
         defer { fixture.remove() }
@@ -108,7 +176,7 @@ final class HomebrewClientTests: XCTestCase {
         try fixture.setCleanupPaths([archive, link, directory, cache, keg])
 
         let plan = try await fixture.client.planCleanup()
-        XCTAssertEqual(plan.items.map(\.path), [archive.path, link.path])
+        XCTAssertEqual(plan.items.map(\.path), [link.path, archive.path])
         let result = try await fixture.client.executeCleanup(plan)
         XCTAssertEqual(result.removedCount, 2)
         XCTAssertEqual(result.remainingCount, 0)
@@ -138,13 +206,22 @@ final class HomebrewClientTests: XCTestCase {
         try FileManager.default.createSymbolicLink(at: escape, withDestinationURL: fixture.directoryURL)
         let archive = downloads.appending(path: "archive")
         try Data().write(to: archive)
-        try fixture.setCleanupPaths([cache.appending(path: "alias/leaf"), leaf,
-                                     cache.appending(path: "alias/archive"), escape.appending(path: "keep")])
+        let archiveLink = storage.appending(path: "archive-link")
+        try FileManager.default.createSymbolicLink(at: archiveLink, withDestinationURL: cache.appending(path: "downloads/archive"))
+        let retained = downloads.appending(path: "retained")
+        try Data("retained".utf8).write(to: retained)
+        let outsideLink = fixture.directoryURL.appending(path: "back-into-cache")
+        let indirect = storage.appending(path: "indirect")
+        try FileManager.default.createSymbolicLink(at: outsideLink, withDestinationURL: retained)
+        try FileManager.default.createSymbolicLink(at: indirect, withDestinationURL: outsideLink)
+        try fixture.setCleanupPaths([cache.appending(path: "alias/leaf"), leaf, archiveLink, indirect,
+                                     escape.appending(path: "keep")])
 
         let plan = try await fixture.client.planCleanup()
-        XCTAssertEqual(plan.items.map(\.path), [leaf.path, archive.path])
+        XCTAssertEqual(plan.items.map(\.path), [leaf.path, archiveLink.path, indirect.path, archive.path])
         let result = try await fixture.client.executeCleanup(plan)
-        XCTAssertEqual(result.removedCount, 2)
+        XCTAssertEqual(try Data(contentsOf: outsideLink), Data("retained".utf8))
+        XCTAssertEqual(result.removedCount, 4)
         XCTAssertEqual(result.remainingCount, 0)
         XCTAssertFalse(CaskRemovalFileSystem.exists(archive.path))
         XCTAssertFalse(CaskRemovalFileSystem.exists(leaf.path))
@@ -197,13 +274,15 @@ final class HomebrewClientTests: XCTestCase {
         try FileManager.default.removeItem(at: missing)
         try FileManager.default.moveItem(at: folder, to: moved)
         try FileManager.default.createSymbolicLink(at: folder, withDestinationURL: moved)
-        XCTAssertEqual(try HomebrewClient.removeConfirmedCleanupEntries(plan.entries), 2)
+        let volume = CaskRemovalVolume(url: cache, identity: try CaskRemovalFileSystem.localVolumeIdentity(cache.path), isLocal: true)
+        XCTAssertEqual(try HomebrewClient.removeConfirmedCleanupEntries(plan.entries, cache: volume), 2)
         XCTAssertFalse(CaskRemovalFileSystem.exists(first.path))
         XCTAssertFalse(CaskRemovalFileSystem.exists(last.path))
         XCTAssertEqual(try Data(contentsOf: moved.appending(path: "nested")), Data("cache".utf8))
     }
 
-    func testCleanupPropagatesCancellationAfterFirstRemoval() async throws {
+    @MainActor
+    func testCleanupRecordsPartialCancellationWithoutRefreshing() async throws {
         let fixture = try FakeBrewFixture()
         defer { fixture.remove() }
         let cache = fixture.directoryURL.appending(path: "Library/Caches/Homebrew")
@@ -213,12 +292,45 @@ final class HomebrewClientTests: XCTestCase {
         try Data("first".utf8).write(to: first)
         try Data("second".utf8).write(to: second)
         try fixture.setCleanupPaths([first, second])
-        let plan = try await fixture.client.planCleanup()
-
-        XCTAssertThrowsError(try HomebrewClient.removeConfirmedCleanupEntries(plan.entries) {
-            let names = try FileManager.default.contentsOfDirectory(atPath: cache.path)
-            if names == [second.lastPathComponent] { throw CancellationError() }
+        let (entries, _, cacheVolume) = try await fixture.client.cleanupCandidates()
+        let volume = try XCTUnwrap(cacheVolume)
+        let plan = HomebrewCleanupPlan(id: UUID(), entries: entries, generatedAt: Date())
+        XCTAssertThrowsError(try HomebrewClient.removeConfirmedCleanupEntries(entries, cache: volume) {
+            throw CancellationError()
         }) { XCTAssertTrue($0 is CancellationError) }
+
+        // A refresh with managers installed must resolve brew to the logging fixture.
+        let alias = fixture.directoryURL.appending(path: ".nvm/alias")
+        let bin = fixture.directoryURL.appending(path: ".nvm/versions/node/v22.0.0/bin")
+        for directory in [alias, bin] {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        }
+        try "v22.0.0".write(to: alias.appending(path: "default"), atomically: true, encoding: .utf8)
+        for name in ["node", "brew"] {
+            try FileManager.default.createSymbolicLink(at: bin.appending(path: name), withDestinationURL: fixture.brewURL)
+        }
+        let resolver = NodeEnvironmentResolver(homeDirectory: fixture.directoryURL)
+        let executable = ExecutableLocator().locate("brew", path: resolver.environment()["PATH", default: ""])
+        guard executable?.path == bin.appending(path: "brew").path else { return XCTFail("Expected isolated brew") }
+        let activity = ActivityStore()
+        let model = fixture.model(activityStore: activity, managerSnapshot: .init(version: "fixture",
+            location: fixture.directoryURL.path, nodeAvailable: false, homebrewAvailable: true, shellAvailable: false))
+        let log = try String(contentsOf: fixture.logURL, encoding: .utf8)
+        do {
+            _ = try await model.executeHomebrewCleanup(plan) {
+                try await fixture.client.executeCleanup(plan) {
+                    let names = try FileManager.default.contentsOfDirectory(atPath: cache.path)
+                    if names == [second.lastPathComponent] { withUnsafeCurrentTask { $0?.cancel() } }
+                    try Task.checkCancellation()
+                }
+            }
+            XCTFail("Expected cancellation")
+        } catch is CancellationError {}
+        XCTAssertEqual(activity.latestResult?.status, .partiallySucceeded)
+        XCTAssertEqual(activity.latestResult?.reason, .cancelledByUser)
+        XCTAssertTrue(model.activityDiagnostics.records.first?.detail.contains("1 removed, 1 remaining") == true)
+        let commands = try String(contentsOf: fixture.logURL, encoding: .utf8).dropFirst(log.count)
+        XCTAssertEqual(commands.split(separator: "\n").map { $0.prefix { $0 != "|" } }, ["--cache", "cleanup -n"])
         XCTAssertFalse(CaskRemovalFileSystem.exists(first.path))
         XCTAssertEqual(try Data(contentsOf: second), Data("second".utf8))
     }
@@ -1563,14 +1675,14 @@ struct FakeBrewFixture {
     }
 
     @MainActor
-    func model(activityStore: ActivityStore) -> AppModel {
+    func model(activityStore: ActivityStore, managerSnapshot: SnapshotStatus? = nil) -> AppModel {
         let runner = ProcessRunner()
         let resolver = NodeEnvironmentResolver(homeDirectory: directoryURL)
         let service = SystemProbeService(runner: runner, installer: ManagerSnapshotInstaller(applicationSupportDirectory: directoryURL),
                                          nodeClient: NodeManagerClient(runner: runner, environmentResolver: resolver),
                                          shellClient: ShellManagerClient(runner: runner, environmentResolver: .init(homeDirectory: directoryURL)),
                                          environmentResolver: resolver, homebrewClient: client)
-        return AppModel(service: service, operationStore: OperationStore(), activityStore: activityStore)
+        return AppModel(service: service, operationStore: OperationStore(), activityStore: activityStore, managerSnapshot: managerSnapshot)
     }
 }
 

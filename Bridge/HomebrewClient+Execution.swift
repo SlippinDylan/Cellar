@@ -32,7 +32,8 @@ extension HomebrewClient {
         }
     }
 
-    func executeCleanup(_ plan: HomebrewCleanupPlan) async throws -> HomebrewCleanupResult {
+    func executeCleanup(_ plan: HomebrewCleanupPlan,
+                        shouldContinue: @Sendable () throws -> Void = { try Task.checkCancellation() }) async throws -> HomebrewCleanupResult {
         try await withMutationLock {
             guard plan.canExecute else {
                 throw HomebrewClientError.invalidPlan("Homebrew cleanup plan has no removable items")
@@ -40,31 +41,60 @@ extension HomebrewClient {
             guard Date().timeIntervalSince(plan.generatedAt) <= 300 else {
                 throw HomebrewClientError.stateChanged
             }
-            let (current, dryRun) = try await cleanupCandidates()
-            guard Set(current) == Set(plan.entries) else { throw HomebrewClientError.stateChanged }
+            let (current, dryRun, cache) = try await cleanupCandidates()
+            guard let cache, Set(current) == Set(plan.entries) else { throw HomebrewClientError.stateChanged }
 
-            let removed = try Self.removeConfirmedCleanupEntries(plan.entries)
+            let removed = try Self.removeConfirmedCleanupEntries(current, cache: cache,
+                shouldContinue: shouldContinue)
             return HomebrewCleanupResult(plan: plan, command: dryRun,
                 removedCount: removed, remainingCount: plan.entries.count - removed)
         }
     }
 
-    static func removeConfirmedCleanupEntries(_ entries: [CaskRemovalEntry],
+    static func removeConfirmedCleanupEntries(_ entries: [CaskRemovalEntry], cache: CaskRemovalVolume,
                                               shouldContinue: () throws -> Void = {}) throws -> Int {
         var removed = 0
-        for entry in entries {
+        func remove(_ entry: CaskRemovalEntry, unlessReferencedBy references: CleanupDownloadReferences? = nil) throws {
             do {
+                try shouldContinue()
+                if try references?.contains(entry.path) == true { return }
                 try CaskRemovalFileSystem.remove(entry, shouldContinue: shouldContinue)
                 removed += 1
             } catch is CancellationError {
                 throw CancellationError()
             } catch {
-                if removed > 0 { continue }
+                if removed > 0 { return }
                 if let error = error as? POSIXError, [.ENOENT, .ENOTDIR, .ELOOP].contains(error.code) {
                     throw HomebrewClientError.stateChanged
                 }
                 throw error
             }
+        }
+
+        do {
+            var downloads: [CaskRemovalEntry] = []
+            for entry in entries {
+                if entry.estimatedBytes != nil && entry.path.hasPrefix(cache.url.path + "/downloads/") {
+                    downloads.append(entry)
+                } else {
+                    try remove(entry)
+                }
+            }
+            if !downloads.isEmpty {
+                // Re-scan references immediately before each download removal so a newly added
+                // link targeting a later archive protects it.
+                for entry in downloads {
+                    let references: CleanupDownloadReferences
+                    do {
+                        references = try CleanupDownloadReferences(cache: cache, excluding: [], budget: CaskRemovalScanBudget())
+                    } catch HomebrewClientError.scanIncomplete where removed > 0 {
+                        return removed
+                    }
+                    try remove(entry, unlessReferencedBy: references)
+                }
+            }
+        } catch is CancellationError where removed > 0 {
+            throw HomebrewCleanupCancellationError(removedCount: removed, remainingCount: entries.count - removed)
         }
         return removed
     }

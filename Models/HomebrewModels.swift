@@ -188,6 +188,11 @@ struct HomebrewCleanupPlan: Identifiable, Sendable {
     }
 }
 
+struct HomebrewCleanupCancellationError: Error {
+    let removedCount: Int
+    let remainingCount: Int
+}
+
 struct HomebrewCleanupResult: Sendable {
     let plan: HomebrewCleanupPlan
     let command: HomebrewCommandOutput

@@ -106,6 +106,11 @@ extension AppModel {
     }
 
     func executeHomebrewCleanup(_ plan: HomebrewCleanupPlan) async throws -> HomebrewCleanupResult {
+        try await executeHomebrewCleanup(plan) { try await self.service.executeHomebrewCleanup(plan) }
+    }
+
+    func executeHomebrewCleanup(_ plan: HomebrewCleanupPlan,
+                                execute: @escaping @Sendable () async throws -> HomebrewCleanupResult) async throws -> HomebrewCleanupResult {
         guard !isBusy, plan.canExecute else { throw BatchOperationError.busy }
         isHomebrewWorking = true
         homebrewOperationError = nil
@@ -115,9 +120,7 @@ extension AppModel {
             operationStore.end(operationID)
         }
         do {
-            let result = try await operationStore.performCancellable(operationID: operationID) {
-                try await self.service.executeHomebrewCleanup(plan)
-            }
+            let result = try await operationStore.performCancellable(operationID: operationID, operation: execute)
             recordDiagnostic(
                 id: operationID,
                 detail: "Homebrew cleanup removed \(result.removedCount) of \(plan.items.count) items; exit \(result.command.terminationStatus)"
@@ -132,26 +135,41 @@ extension AppModel {
                 itemOutcomes: [],
                 reason: result.remainingCount == 0 ? nil : .stateUnavailable
             ))
-            if let managers {
-                let refresh = Task { try await service.loadHomebrew(snapshot: managers) }
-                let observation = await refresh.result
-                applyHomebrewReadResult(observation, includingOutdated: true)
-                if case .success = observation { refreshedAt = Date() }
+            if let managers, !Task.isCancelled {
+                do {
+                    let snapshot = try await service.loadHomebrew(snapshot: managers)
+                    applyHomebrewReadResult(.success(snapshot), includingOutdated: true)
+                    refreshedAt = Date()
+                } catch is CancellationError {
+                    return result
+                } catch {
+                    applyHomebrewReadResult(.failure(error), includingOutdated: true)
+                }
             }
             return result
         } catch {
-            recordDiagnostic(id: operationID, detail: error.localizedDescription)
+            let status: ActivityStatus
+            let failure: Error
+            if let partial = error as? HomebrewCleanupCancellationError {
+                recordDiagnostic(id: operationID, detail: "Homebrew cleanup cancelled: \(partial.removedCount) removed, \(partial.remainingCount) remaining")
+                status = .partiallySucceeded
+                failure = CancellationError()
+            } else {
+                recordDiagnostic(id: operationID, detail: error.localizedDescription)
+                status = error is CancellationError ? .cancelled : .failed
+                failure = error
+            }
             activityStore?.append(ActivitySummary(
                 id: operationID,
                 operation: .maintenance,
                 scope: .homebrew(.formula),
                 targetDisplayNames: [],
                 date: Date(),
-                status: error is CancellationError ? .cancelled : .failed,
+                status: status,
                 itemOutcomes: [],
-                reason: .init(error: error)
+                reason: .init(error: failure)
             ))
-            throw error
+            throw failure
         }
     }
 

@@ -1,3 +1,4 @@
+import Darwin
 import Foundation
 
 extension HomebrewClient {
@@ -463,11 +464,11 @@ extension HomebrewClient {
     }
 
     func planCleanup() async throws -> HomebrewCleanupPlan {
-        let (entries, _) = try await cleanupCandidates()
+        let (entries, _, _) = try await cleanupCandidates()
         return HomebrewCleanupPlan(id: UUID(), entries: entries, generatedAt: Date())
     }
 
-    func cleanupCandidates() async throws -> ([CaskRemovalEntry], HomebrewCommandOutput) {
+    func cleanupCandidates() async throws -> ([CaskRemovalEntry], HomebrewCommandOutput, CaskRemovalVolume?) {
         try validateExecutable()
         let cache = try requiredLine(try await checkedRun(["--cache"]), label: "cache")
         guard CaskRemovalFileSystem.isNormalized(cache) else { throw HomebrewClientError.scanIncomplete }
@@ -478,7 +479,7 @@ extension HomebrewClient {
         guard output.terminationStatus == 0 else {
             throw HomebrewClientError.commandFailed(output)
         }
-        let paths = Self.parseCleanupDryRunPaths(output.standardOutput)
+        let paths = try Self.parseCleanupDryRunPaths(output.standardOutput)
         var entries: [CaskRemovalEntry] = []
         let budget = CaskRemovalScanBudget()
         let physicalCache = CaskRemovalFileSystem.physicalURL(URL(filePath: cache))
@@ -487,9 +488,12 @@ extension HomebrewClient {
             let identity = try CaskRemovalFileSystem.localVolumeIdentity(physicalCache.path)
             cacheVolume = CaskRemovalVolume(url: physicalCache, identity: identity, isLocal: true)
         } catch let error as POSIXError {
-            if error.code == .ENOENT { return ([], output) }
+            if error.code == .ENOENT { return ([], output, nil) }
             throw HomebrewClientError.scanIncomplete
         }
+        let downloadsPrefix = physicalCache.path + "/downloads/"
+        var downloads = Set<String>()
+        var links = Set<String>()
         var seen = Set<String>()
         for candidate in paths where CaskRemovalFileSystem.isNormalized(candidate) {
             let url = URL(filePath: candidate, directoryHint: .notDirectory)
@@ -501,7 +505,17 @@ extension HomebrewClient {
                 let fingerprint = try CaskRemovalFileSystem.fingerprint(path)
                 try CaskRemovalFileSystem.walk(path, budget: budget, volume: cacheVolume) { node, _ in
                     // A confirmed directory would authorize deleting children added after preview.
-                    if node.isRegularFile || node.isSymbolicLink {
+                    guard node.isRegularFile || node.isSymbolicLink else { return false }
+                    if node.isRegularFile && path.hasPrefix(downloadsPrefix) {
+                        downloads.insert(path)
+                    } else {
+                        if node.isSymbolicLink {
+                            links.insert(path)
+                            if let target = try Self.cleanupDownloadTarget(of: path, in: physicalCache.path, reportedCache: cache, budget: budget) {
+                                downloads.insert(target)
+                            }
+                        }
+                        guard try CaskRemovalFileSystem.fingerprint(path) == fingerprint else { throw HomebrewClientError.stateChanged }
                         entries.append(CaskRemovalEntry(path: path, category: .homebrewCache,
                             estimatedBytes: node.isRegularFile ? node.bytes : nil,
                             disposition: .remove, fingerprint: fingerprint))
@@ -515,21 +529,130 @@ extension HomebrewClient {
                 }
             }
         }
-        return (entries, output)
+        if !downloads.isEmpty {
+            let references = try CleanupDownloadReferences(cache: cacheVolume, excluding: links, budget: budget)
+            for path in downloads.sorted() {
+                do {
+                    let fingerprint = try CaskRemovalFileSystem.fingerprint(path)
+                    try CaskRemovalFileSystem.walk(path, budget: budget, volume: cacheVolume) { node, _ in
+                        if node.isRegularFile, try !references.contains(path) {
+                            guard try CaskRemovalFileSystem.fingerprint(path) == fingerprint else { throw HomebrewClientError.stateChanged }
+                            entries.append(CaskRemovalEntry(path: path, category: .homebrewCache, estimatedBytes: node.bytes,
+                                disposition: .remove, fingerprint: fingerprint))
+                        }
+                        return false
+                    }
+                } catch let error as POSIXError {
+                    switch error.code {
+                    case .ENOENT, .ENOTDIR, .ELOOP: throw HomebrewClientError.stateChanged
+                    default: throw HomebrewClientError.scanIncomplete
+                    }
+                }
+            }
+        }
+        return (entries, output, cacheVolume)
     }
 
-    static func parseCleanupDryRunPaths(_ output: String) -> [String] {
+    // Resolve each hop inside the physical cache. An outside link cannot grant authority even if it points back in.
+    private static func cleanupDownloadTarget(of link: String, in cache: String, reportedCache: String,
+                                              budget: CaskRemovalScanBudget) throws -> String? {
+        var path = cache
+        var pending = Array(link.dropFirst(cache.count + 1).split(separator: "/").reversed())
+        var hops = 0
+        while let component = pending.popLast() {
+            try budget.check()
+            if component == "." { continue }
+            if component == ".." {
+                guard path != cache else { return nil }
+                path = URL(filePath: path).deletingLastPathComponent().path
+                continue
+            }
+            let next = path + "/" + component
+            var value = stat()
+            guard lstat(next, &value) == 0 else {
+                if [ENOENT, ENOTDIR].contains(errno) { return nil }
+                throw HomebrewClientError.scanIncomplete
+            }
+            switch value.st_mode & S_IFMT {
+            case S_IFLNK:
+                hops += 1
+                guard hops <= MAXSYMLINKS else { return nil }
+                let destination: String
+                do {
+                    destination = try FileManager.default.destinationOfSymbolicLink(atPath: next)
+                } catch {
+                    return nil
+                }
+                var relative = destination[...]
+                if destination.hasPrefix("/") {
+                    guard let root = [cache, reportedCache].first(where: { destination.hasPrefix($0 + "/") }) else { return nil }
+                    path = cache
+                    relative = destination.dropFirst(root.count + 1)
+                }
+                pending.append(contentsOf: relative.split(separator: "/").reversed())
+            case S_IFDIR:
+                path = next
+            case S_IFREG:
+                guard pending.isEmpty, next.hasPrefix(cache + "/downloads/") else { return nil }
+                var target = stat()
+                guard stat(link, &target) == 0, value.st_dev == target.st_dev, value.st_ino == target.st_ino else { return nil }
+                return next
+            default:
+                return nil
+            }
+        }
+        return nil
+    }
+
+    static func parseCleanupDryRunPaths(_ output: String) throws -> [String] {
+        let trailerPattern = #" \((\d+\s+files?,\s+)?\d+(\.\d+)?\s*[KMGTPE]?i?B\)$"#
         var seen = Set<String>()
         var paths: [String] = []
         for rawLine in output.split(whereSeparator: \.isNewline) {
-            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard line.hasPrefix("Would remove: ") else { continue }
-            var path = String(line.dropFirst("Would remove: ".count))
-            path = path.replacingOccurrences(of: #" \([^()/]+\)$"#, with: "", options: .regularExpression)
+            let line = rawLine.drop(while: \.isWhitespace)
+            guard line.hasPrefix("Would remove: ") else {
+                if String(rawLine).range(of: trailerPattern, options: .regularExpression) != nil {
+                    throw HomebrewClientError.scanIncomplete
+                }
+                continue
+            }
+            let value = String(line.dropFirst("Would remove: ".count))
+            guard let trailer = value.range(of: trailerPattern, options: .regularExpression) else {
+                throw HomebrewClientError.scanIncomplete
+            }
+            let path = String(value[..<trailer.lowerBound])
             guard path.hasPrefix("/"), seen.insert(path).inserted else { continue }
             paths.append(path)
         }
         return paths
     }
 
+}
+
+struct CleanupDownloadReferences {
+    private var inodes: [dev_t: Set<ino_t>] = [:]
+
+    init(cache: CaskRemovalVolume, excluding confirmedLinks: Set<String>, budget: CaskRemovalScanBudget) throws {
+        do {
+            try CaskRemovalFileSystem.walk(cache.url.path, budget: budget, volume: cache) { node, _ in
+                if node.isSymbolicLink && !confirmedLinks.contains(node.path) {
+                    var target = stat()
+                    if stat(node.path, &target) == 0 {
+                        if target.st_mode & S_IFMT == S_IFREG { inodes[target.st_dev, default: []].insert(target.st_ino) }
+                    } else if ![ENOENT, ENOTDIR, ELOOP].contains(errno) {
+                        throw HomebrewClientError.scanIncomplete
+                    }
+                }
+                return node.isDirectory
+            }
+        } catch is POSIXError {
+            throw HomebrewClientError.scanIncomplete
+        }
+    }
+
+    func contains(_ path: String) throws -> Bool {
+        var file = stat()
+        guard lstat(path, &file) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        return inodes[file.st_dev]?.contains(file.st_ino) == true
+    }
 }

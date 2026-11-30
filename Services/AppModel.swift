@@ -158,7 +158,9 @@ final class AppModel: ObservableObject {
     }
 
     func refresh() async {
-        guard !isBusy, !Task.isCancelled else { return }
+        guard !isBusy, activeRefreshTask == nil, !Task.isCancelled else { return }
+        invalidateHomeUpdates()
+        isRefreshing = true
         let refreshTask = Task { @MainActor in
             await self.performRefresh()
         }
@@ -170,6 +172,9 @@ final class AppModel: ObservableObject {
         }
         if activeRefreshTask == refreshTask {
             activeRefreshTask = nil
+            if isRefreshing {
+                isRefreshing = false
+            }
         }
     }
 

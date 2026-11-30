@@ -454,6 +454,35 @@ final class ToolsDirectOperationTests: XCTestCase {
         XCTAssertEqual(calls.count, 3)
     }
 
+    @MainActor
+    func testConcurrentQueuedRefreshCallsStartOnlyOneProbe() async throws {
+        let root = FileManager.default.temporaryDirectory.appending(path: "CellarConcurrentRefreshQueue-\(UUID())")
+        let gate = root.appending(path: "hold-refresh")
+        let entered = root.appending(path: "refresh-entered")
+        let refreshLog = root.appending(path: "refresh-calls.log")
+        let model = try makeHomebrewNodeSetupModel(root: root, initialBrewDelayGate: gate, refreshCountLog: refreshLog)
+        defer { try? FileManager.default.removeItem(at: root) }
+
+        try Data().write(to: gate)
+        let first = Task { await model.refresh() }
+        let second = Task { await model.refresh() }
+        await Task.yield()
+        XCTAssertTrue(model.isRefreshing)
+        for _ in 0..<200 where !FileManager.default.fileExists(atPath: entered.path) {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        XCTAssertTrue(FileManager.default.fileExists(atPath: entered.path))
+        XCTAssertTrue(model.isRefreshing)
+
+        try FileManager.default.removeItem(at: gate)
+        await first.value
+        await second.value
+
+        XCTAssertFalse(model.isRefreshing)
+        let calls = try String(contentsOf: refreshLog, encoding: .utf8).split(separator: "\n")
+        XCTAssertEqual(calls.count, 1)
+    }
+
     static func tapPlan(action: HomebrewAction = .addTap) -> HomebrewActionPlan {
         .init(id: UUID(), action: action, targets: [], tapName: "fixture/tap", dependencies: [], dependents: [], artifacts: [], residualPaths: [], associatedPackages: [], generatedAt: Date(), stateFingerprint: nil)
     }

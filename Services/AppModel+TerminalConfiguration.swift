@@ -1,7 +1,7 @@
 import Foundation
 
 extension AppModel {
-    func prepareTerminalConfiguration(plugins: [String]? = nil, theme: String? = nil) async {
+    func prepareTerminalConfiguration(plugins: [String]? = nil, baselinePlugins: Set<String>? = nil, theme: String? = nil) async {
         guard !isBusy, let managers else { return }
         isShellWorking = true
         shellOperationError = nil
@@ -10,7 +10,9 @@ extension AppModel {
         defer { isShellWorking = false; operationStore.end(operationID) }
         do {
             terminalConfigurationPlan = try await operationStore.performCancellable(operationID: operationID) {
-                try await self.service.planTerminalConfiguration(plugins: plugins, theme: theme, snapshot: managers)
+                try await ShellManagerClient.$pluginApplyBaseline.withValue(baselinePlugins) {
+                    try await self.service.planTerminalConfiguration(plugins: plugins, theme: theme, snapshot: managers)
+                }
             }
         }
         catch { shellOperationError = failureMessage(error) }

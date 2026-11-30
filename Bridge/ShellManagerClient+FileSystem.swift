@@ -83,10 +83,10 @@ extension ShellManagerClient {
         }
         let relative = String(resolved.path.dropFirst(homePath.count + 1))
         let components = relative.split(separator: "/")
-        guard !relative.isEmpty, !components.contains(".."), let first = components.first else {
+        guard !relative.isEmpty, !components.contains(".."), let first = components.first?.lowercased() else {
             throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
         }
-        let reservedRoots: Set<Substring> = [".zshenv", ".zshrc", ".zprofile", ".zprofile.bak", ".zlogin", ".zlogout", ".oh-my-zsh"]
+        let reservedRoots: Set<String> = [".zshenv", ".zshrc", ".zprofile", ".zprofile.bak", ".zlogin", ".zlogout", ".oh-my-zsh"]
         guard !reservedRoots.contains(first),
               !first.hasPrefix(".zcompdump"),
               !first.hasPrefix(".zshrc.backup-"),
@@ -246,29 +246,53 @@ extension ShellManagerClient {
         }
     }
 
+    private func openExistingTidyDirectory(_ url: URL) throws -> Int32 {
+        try openTidyDirectory(url, creatingMissing: false)
+    }
+
     // Pin the directory used by the mutation and reject links at every step below HOME.
-    private func openTidyDirectory(_ url: URL) throws -> Int32 {
+    private func openTidyDirectory(_ url: URL, creatingMissing: Bool = false) throws -> Int32 {
         let components = url.pathComponents
-        guard let home = [homeURL.pathComponents, homeURL.standardizedFileURL.pathComponents]
+        guard !components.contains(".."), let home = [homeURL.pathComponents, homeURL.standardizedFileURL.pathComponents]
             .first(where: { components.starts(with: $0) }) else {
             throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: url.path)
         }
         let flags = O_RDONLY | O_DIRECTORY | O_NOFOLLOW | O_CLOEXEC
         var fd = open(homeURL.path, flags)
         guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-        for component in components.dropFirst(home.count) {
-            let child = openat(fd, component, flags)
-            let code = errno
-            close(fd)
-            guard child >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: code) ?? .EIO) }
-            var directory = stat()
-            guard fstat(child, &directory) == 0, directory.st_uid == getuid(), directory.st_mode & 0o022 == 0 else {
-                close(child)
-                throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: url.path)
+        do {
+            try validateTidyDirectory(fd, at: homeURL)
+            for component in components.dropFirst(home.count) {
+                var child = openat(fd, component, flags)
+                if child < 0, errno == ENOENT, creatingMissing {
+                    guard mkdirat(fd, component, 0o700) == 0 || errno == EEXIST else {
+                        throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                    }
+                    child = openat(fd, component, flags)
+                }
+                guard child >= 0 else {
+                    if errno == ELOOP || errno == ENOTDIR {
+                        throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: url.path)
+                    }
+                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+                }
+                close(fd)
+                fd = child
+                try validateTidyDirectory(fd, at: url)
             }
-            fd = child
+        } catch {
+            close(fd)
+            throw error
         }
         return fd
+    }
+
+    private func validateTidyDirectory(_ fd: Int32, at url: URL) throws {
+        var directory = stat()
+        guard fstat(fd, &directory) == 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
+        guard directory.st_uid == getuid(), directory.st_mode & 0o022 == 0 else {
+            throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: url.path)
+        }
     }
 
     func removeRegularFile(_ candidate: TidyCandidate) throws {
@@ -304,57 +328,31 @@ extension ShellManagerClient {
     }
 
     func ensureDirectory(_ url: URL) throws {
-        // Verify each ancestor under HOME is a real directory owned by the current user and not world-writable.
-        let canonicalHome = homeURL.standardizedFileURL
-        let homePath = canonicalHome.path
-        let targetPath = url.standardizedFileURL.path
-        let currentUID = getuid()
-        if targetPath.hasPrefix(homePath + "/") {
-            let relative = String(targetPath.dropFirst(homePath.count + 1))
-            var cursor = canonicalHome
-            for component in relative.split(separator: "/") {
-                cursor = cursor.appending(path: String(component))
-                var metadata = stat()
-                if lstat(cursor.path, &metadata) == 0 {
-                    guard metadata.st_mode & S_IFMT == S_IFDIR,
-                          metadata.st_uid == currentUID,
-                          (metadata.st_mode & 0o022) == 0 else {
-                        throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
-                    }
-                } else if errno == ENOENT {
-                    try FileManager.default.createDirectory(at: cursor, withIntermediateDirectories: false)
-                } else {
-                    throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
-                }
-            }
-            return
-        }
-        var metadata = stat()
-        if lstat(url.path, &metadata) == 0 {
-            guard metadata.st_mode & S_IFMT == S_IFDIR,
-                  metadata.st_uid == currentUID,
-                  (metadata.st_mode & 0o022) == 0 else {
-                throw BridgeError.managerFailure(code: "tidy-unsafe-destination", detail: nil)
-            }
-            return
-        }
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        close(try openTidyDirectory(url, creatingMissing: true))
     }
 
     func createBackup(of contents: Data, named prefix: String, in directory: URL) throws -> URL {
-        try ensureDirectory(directory)
+        let directoryFD = try openTidyDirectory(directory, creatingMissing: true)
+        defer { close(directoryFD) }
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.dateFormat = "yyyyMMdd-HHmmss"
         let baseName = "\(prefix).backup-\(formatter.string(from: Date()))"
-        var candidate = directory.appending(path: baseName)
-        var suffix = 1
-        while pathExistsNoFollow(at: candidate) {
-            candidate = directory.appending(path: "\(baseName)-\(suffix)")
-            suffix += 1
+        var suffix = 0
+        while true {
+            let name = suffix == 0 ? baseName : "\(baseName)-\(suffix)"
+            let fd = openat(directoryFD, name, O_WRONLY | O_CREAT | O_EXCL | O_NOFOLLOW | O_CLOEXEC, 0o600)
+            guard fd >= 0 else {
+                if errno == EEXIST {
+                    suffix += 1
+                    continue
+                }
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+            defer { close(fd) }
+            try FileHandle(fileDescriptor: fd, closeOnDealloc: false).write(contentsOf: contents)
+            return directory.appending(path: name)
         }
-        try contents.write(to: candidate, options: .withoutOverwriting)
-        return candidate
     }
 
     func writeRegularFile(_ data: Data, to url: URL, replacing expected: ShellConfigurationFile) throws {
@@ -434,12 +432,12 @@ extension ShellManagerClient {
         for file in try FileManager.default.contentsOfDirectory(at: homeURL, includingPropertiesForKeys: nil) {
             let name = file.lastPathComponent
             if name.hasPrefix(".zcompdump") {
-                staleCompdumps.append(try TidyCandidate(url: homeURL.appending(component: name), openParent: openTidyDirectory))
+                staleCompdumps.append(try TidyCandidate(url: homeURL.appending(component: name), openParent: openExistingTidyDirectory))
             } else if name.hasPrefix(".zshrc.backup-") || name.hasPrefix(".zshrc.backup.")
                 || name == ".zprofile.bak" || name.hasPrefix(".zprofile.backup-") || name.hasPrefix(".zprofile.backup.") {
                 let candidateURL = homeURL.appending(component: name)
                 if ignoredBackups.contains(candidateURL) { continue }
-                let candidate = try TidyCandidate(url: candidateURL, openParent: openTidyDirectory)
+                let candidate = try TidyCandidate(url: candidateURL, openParent: openExistingTidyDirectory)
                 let target = backupDirectory.appending(path: name)
                 backupFiles.append(candidate)
                 if pathExistsNoFollow(at: target) {
@@ -452,7 +450,7 @@ extension ShellManagerClient {
             for file in try FileManager.default.contentsOfDirectory(at: zshDirectoryURL, includingPropertiesForKeys: nil) {
                 let name = file.lastPathComponent
                 if name.hasPrefix("zcompdump") || name.hasPrefix(".zcompdump") {
-                    staleCompdumps.append(try TidyCandidate(url: zshDirectoryURL.appending(component: name), openParent: openTidyDirectory))
+                    staleCompdumps.append(try TidyCandidate(url: zshDirectoryURL.appending(component: name), openParent: openExistingTidyDirectory))
                 }
             }
         }

@@ -267,6 +267,26 @@ final class ToolsConfigurationTests: XCTestCase {
         XCTAssertEqual(ssh, "git@github.com:owner/tap.git")
     }
 
+    @MainActor
+    func testPluginApplyPreservesExternalKubectlAddition() async throws {
+        let fixture = try ShellManagerFixture()
+        defer { fixture.remove() }
+        try FileManager.default.createDirectory(at: fixture.homeDirectory.appending(path: ".oh-my-zsh/plugins/kubectl"),
+                                                withIntermediateDirectories: false)
+        let snapshot = try await fixture.client.loadSnapshot(managerDirectory: fixture.managerDirectory, managerAvailable: true)
+        let model = fixture.model(activityStore: ActivityStore())
+        let external = "plugins=(git kubectl)\n# external edit\n"
+        try Data(external.utf8).write(to: fixture.zshrcURL)
+        await model.prepareTerminalConfiguration(plugins: ["git", "example"], baselinePlugins: Set(snapshot.activePlugins))
+        let plan = try XCTUnwrap(model.terminalConfigurationPlan)
+        await model.executeTerminalConfiguration(plan)
+        XCTAssertEqual(model.terminalConfigurationResult?.status, .succeeded)
+        let updated = try String(contentsOf: fixture.zshrcURL, encoding: .utf8)
+        XCTAssertTrue(updated.contains("# external edit"))
+        let applied = try await fixture.client.loadSnapshot(managerDirectory: fixture.managerDirectory, managerAvailable: true)
+        XCTAssertEqual(Set(applied.activePlugins), ["git", "example", "kubectl"])
+    }
+
     func testSingleFieldTerminalConfigurationPreservesInterveningZshrcEdits() async throws {
         let root = FileManager.default.temporaryDirectory.appending(path: "CellarSingleFieldShell-\(UUID())")
         try FileManager.default.createDirectory(at: root.appending(path: ".oh-my-zsh/themes"), withIntermediateDirectories: true)

@@ -99,10 +99,24 @@ actor ShellManagerClient {
         return plan
     }
 
-    func planConfiguration(plugins: [String]? = nil, theme: String? = nil, managerDirectory: URL) async throws -> ShellConfigurationPlan {
+    @TaskLocal static var pluginApplyBaseline: Set<String>?
+
+    func planConfiguration(
+        plugins: [String]? = nil,
+        baselinePlugins: Set<String>? = ShellManagerClient.pluginApplyBaseline,
+        theme: String? = nil,
+        managerDirectory: URL
+    ) async throws -> ShellConfigurationPlan {
+        let original = try regularZshrcContents()
         let snapshot = try await loadSnapshot(managerDirectory: managerDirectory, managerAvailable: true)
         let available = Set(snapshot.defaultPluginNames + snapshot.installedCustomPlugins)
-        let selectedPlugins = plugins.map { Set($0).union(["git"]) }
+        let selectedPlugins = plugins.map { draft in
+            let selected = Set(draft)
+            guard let baselinePlugins else { return selected.union(["git"]) }
+            let added = selected.subtracting(baselinePlugins)
+            let removed = baselinePlugins.subtracting(selected)
+            return Set(snapshot.activePlugins).union(added).subtracting(removed).union(["git"])
+        }
         if let selectedPlugins {
             guard selectedPlugins.isSubset(of: available) else {
                 throw BridgeError.managerFailure(code: "terminal-selection-unavailable", detail: nil)
@@ -113,7 +127,6 @@ actor ShellManagerClient {
                 throw BridgeError.managerFailure(code: "terminal-selection-unavailable", detail: nil)
             }
         }
-        let original = try regularZshrcContents()
         var plans: [ShellActionPlan] = []
         if let selectedPlugins, Set(snapshot.activePlugins) != selectedPlugins {
             plans.append(try await plan(.init(action: .setPlugins, subject: selectedPlugins.sorted().joined(separator: ",")), managerDirectory: managerDirectory))
@@ -236,8 +249,10 @@ actor ShellManagerClient {
         let written = try ShellConfigurationFile.read(at: zshrcURL)
         do {
             try await validateZshSyntax(at: zshrcURL, directory: managerDirectory)
+            try Task.checkCancellation()
         } catch {
             try original.restore(at: zshrcURL, replacing: written.contents, matching: written)
+            if error is CancellationError { throw error }
             let detail = [String(localized: "Shell syntax validation failed. The previous configuration was restored."), error.localizedDescription].joined(separator: "\n")
             throw BridgeError.managerFailure(code: "shell-syntax-restored", detail: detail)
         }
@@ -311,6 +326,7 @@ actor ShellManagerClient {
                         throw BridgeError.managerFailure(code: "shell-rollback-removal-failed", detail: detail)
                     }
                 }
+                if error is CancellationError { throw error }
                 let detail = [String(localized: "Shell syntax validation failed. The previous configuration was restored."), error.localizedDescription].joined(separator: "\n")
                 throw BridgeError.managerFailure(code: "shell-syntax-restored", detail: detail)
             }
@@ -327,9 +343,11 @@ actor ShellManagerClient {
                     let written = try ShellConfigurationFile.read(at: zshrcURL)
                     do {
                         try await validateZshSyntax(at: zshrcURL, directory: managerDirectory)
+                        try Task.checkCancellation()
                         changedPaths.append(zshrcURL.path)
                     } catch {
                         try currentZshrc.restore(at: zshrcURL, replacing: written.contents, matching: written)
+                        if error is CancellationError { throw error }
                         var failure = ShellExecutionFailure(
                             operation: nil,
                             cause: BridgeError.managerFailure(code: "shell-syntax-restored", detail: error.localizedDescription),
@@ -339,13 +357,15 @@ actor ShellManagerClient {
                         failure.verificationError = String(localized: "Shell syntax validation failed. The previous configuration was restored.")
                         throw failure
                     }
+                } catch let cancellation as CancellationError where changedPaths.isEmpty {
+                    throw cancellation
                 } catch let failure as ShellExecutionFailure {
                     throw failure
                 } catch {
                     throw ShellExecutionFailure(
                         operation: nil,
                         cause: error,
-                        outcome: changedPaths.isEmpty ? (error is CancellationError ? .cancelled : .failed) : .partiallySucceeded,
+                        outcome: changedPaths.isEmpty ? .failed : .partiallySucceeded,
                         movedPaths: changedPaths
                     )
                 }

@@ -63,7 +63,7 @@ struct TerminalPluginsSubpage: View {
                     showsPluginInstallation = true
                 },
                 apply: {
-                    prepareConfiguration(plugins: plugins.sorted())
+                    prepareConfiguration(plugins: plugins.sorted(), baselinePlugins: baselinePlugins)
                 }
             )
             syncToolbarState()
@@ -219,12 +219,12 @@ struct TerminalPluginsSubpage: View {
         toolbarState.pluginsHasChanges = model.shell.map { hasChanges($0) } ?? false
     }
 
-    private func prepareConfiguration(plugins: [String]) {
+    private func prepareConfiguration(plugins: [String], baselinePlugins: Set<String>) {
         prepareTask?.cancel()
         let previousConfigID = model.terminalConfigurationPlan?.id
         prepareTask = Task {
             defer { prepareTask = nil }
-            await model.prepareTerminalConfiguration(plugins: plugins, theme: nil)
+            await model.prepareTerminalConfiguration(plugins: plugins, baselinePlugins: baselinePlugins)
             if isDismissed || Task.isCancelled {
                 if let published = model.terminalConfigurationPlan, published.id != previousConfigID {
                     model.terminalConfigurationPlan = nil

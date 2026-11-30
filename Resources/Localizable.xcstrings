@@ -57760,108 +57760,108 @@
         }
       }
     },
-    "Installed Package Downloads": {
+    "Current & Recent Package Downloads": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installed Package Downloads"
+            "value": "Current & Recent Package Downloads"
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安装软件的安装包缓存"
+            "value": "当前与近期安装包缓存"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "已安裝軟體的安裝包快取"
+            "value": "目前與近期安裝包快取"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "インストール済みパッケージのダウンロードキャッシュ"
+            "value": "現在および最近のパッケージキャッシュ"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "설치된 패키지의 다운로드 캐시"
+            "value": "현재 및 최근 패키지 다운로드 캐시"
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Downloads installierter Pakete"
+            "value": "Aktuelle & kürzliche Paket-Downloads"
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Téléchargements des paquets installés"
+            "value": "Téléchargements récents et installés"
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Descargas de paquetes instalados"
+            "value": "Descargas de paquetes actuales y recientes"
           }
         }
       }
     },
-    "Original installers kept after installation. Safe to remove; reinstalling will re-download them.": {
+    "Downloaded archives kept for currently installed or recently fetched packages. Reinstalling them later will download again.": {
       "extractionState": "manual",
       "localizations": {
         "en": {
           "stringUnit": {
             "state": "translated",
-            "value": "Original installers kept after installation. Safe to remove; reinstalling will re-download them."
+            "value": "Downloaded archives kept for currently installed or recently fetched packages. Reinstalling them later will download again."
           }
         },
         "zh-Hans": {
           "stringUnit": {
             "state": "translated",
-            "value": "安装完成后保留在本地的原始安装包。可安全清理，不影响现有软件使用；仅日后手动重装时需重新下载。"
+            "value": "保留在本地的当前已安装或近期下载的安装包缓存。删除后如需重装会重新下载。"
           }
         },
         "zh-Hant": {
           "stringUnit": {
             "state": "translated",
-            "value": "安裝完成後保留在本機的原始安裝檔。可安全清理，不影響現有軟體使用；僅日後手動重裝時需重新下載。"
+            "value": "保留在本機的目前已安裝或近期下載的安裝包快取。刪除後如需重裝會重新下載。"
           }
         },
         "ja": {
           "stringUnit": {
             "state": "translated",
-            "value": "インストール後に残る元のインストーラです。削除しても動作に影響はなく、再インストール時のみ再ダウンロードされます。"
+            "value": "現在インストール済み、または最近取得したパッケージのダウンロードキャッシュです。削除後に再インストールする場合は再ダウンロードされます。"
           }
         },
         "ko": {
           "stringUnit": {
             "state": "translated",
-            "value": "설치 후 로컬에 남은 원본 설치 파일입니다. 삭제해도 사용에는 영향이 없으며 재설치 시에만 다시 다운로드합니다."
+            "value": "현재 설치되었거나 최근에 내려받은 패키지의 다운로드 캐시입니다. 삭제 후 다시 설치할 때만 재다운로드합니다."
           }
         },
         "de": {
           "stringUnit": {
             "state": "translated",
-            "value": "Nach der Installation behaltene Original-Installer. Sicher entfernbar; nur eine Neuinstallation lädt sie erneut."
+            "value": "Heruntergeladene Archive aktuell installierter oder kürzlich geladener Pakete. Bei einer erneuten Installation werden sie wieder geladen."
           }
         },
         "fr": {
           "stringUnit": {
             "state": "translated",
-            "value": "Installateurs d’origine conservés après l’installation. Suppression sûre ; seule une réinstallation les retéléchargera."
+            "value": "Archives téléchargées conservées pour les paquets installés ou récupérés récemment. Une réinstallation les retéléchargera."
           }
         },
         "es": {
           "stringUnit": {
             "state": "translated",
-            "value": "Instaladores originales conservados tras instalar. Se pueden eliminar sin problema; solo se volverán a descargar si reinstalas."
+            "value": "Archivos descargados que se conservan de paquetes instalados actualmente o recientes. Si los reinstalas, se volverán a descargar."
           }
         }
       }

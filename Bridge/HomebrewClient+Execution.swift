@@ -48,16 +48,16 @@ extension HomebrewClient {
             case (false, false):
                 throw HomebrewClientError.invalidPlan("Homebrew cleanup plan has no selected categories")
             case (true, false):
-                (current, dryRun, cache) = try await cleanupCandidates(scrub: false)
+                (current, dryRun, cache) = try await cleanupCandidates(pruneAll: false)
             case (true, true):
-                (current, dryRun, cache) = try await cleanupCandidates(scrub: true)
+                (current, dryRun, cache) = try await cleanupCandidates(pruneAll: true)
             case (false, true):
-                let (outdatedEntries, _, _) = try await cleanupCandidates(scrub: false)
-                let (scrubEntries, scrubDryRun, scrubCache) = try await cleanupCandidates(scrub: true)
+                let (outdatedEntries, _, _) = try await cleanupCandidates(pruneAll: false)
+                let (allEntries, allDryRun, allCache) = try await cleanupCandidates(pruneAll: true)
                 let outdatedPaths = Set(outdatedEntries.map(\.path))
-                current = scrubEntries.filter { !outdatedPaths.contains($0.path) }
-                dryRun = scrubDryRun
-                cache = scrubCache
+                current = allEntries.filter { !outdatedPaths.contains($0.path) }
+                dryRun = allDryRun
+                cache = allCache
             }
             guard let cache, Set(current) == Set(plan.entries) else { throw HomebrewClientError.stateChanged }
 

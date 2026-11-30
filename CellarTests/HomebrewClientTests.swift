@@ -1526,7 +1526,7 @@ struct FakeBrewFixture {
           "--prefix") if [ -f "$state_dir/prefix-changed" ]; then printf '%s\n' /other; else printf '%s\n' /opt/homebrew; fi ;;
           "--repository") printf '%s\n' '/opt/homebrew' ;;
           "cleanup -n") /bin/cat "$state_dir/cleanup-preview" ;;
-          "cleanup -s -n")
+          "cleanup --prune=all -n")
             if [ -f "$state_dir/cleanup-scrub-preview" ]; then
               /bin/cat "$state_dir/cleanup-scrub-preview"
             else

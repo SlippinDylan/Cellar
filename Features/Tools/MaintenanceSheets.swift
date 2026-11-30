@@ -941,7 +941,7 @@ struct HomebrewCleanupSheet: View {
         case .outdatedAndStale:
             LocalizedStringResource("Outdated & Stale Archives")
         case .installedDownloads:
-            LocalizedStringResource("Installed Package Downloads")
+            LocalizedStringResource("Current & Recent Package Downloads")
         }
     }
 
@@ -950,7 +950,7 @@ struct HomebrewCleanupSheet: View {
         case .outdatedAndStale:
             LocalizedStringResource("Old installers from upgrades, incomplete downloads, and long-unused caches.")
         case .installedDownloads:
-            LocalizedStringResource("Original installers kept after installation. Safe to remove; reinstalling will re-download them.")
+            LocalizedStringResource("Downloaded archives kept for currently installed or recently fetched packages. Reinstalling them later will download again.")
         }
     }
 

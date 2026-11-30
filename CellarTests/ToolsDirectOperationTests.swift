@@ -61,6 +61,21 @@ final class ToolsDirectOperationTests: XCTestCase {
         try files.createDirectory(at: cache, withIntermediateDirectories: false)
         XCTAssertTrue(NodeMaintenanceSheet.npmCachePreview(cacheRoots: [root.path]).isEmpty)
 
+        try Data("2026-11-30T00:00:00.000Z\n".utf8).write(to: cache.appending(path: "_lastverified"))
+        let tempDir = cache.appending(path: "tmp")
+        try files.createDirectory(at: tempDir, withIntermediateDirectories: false)
+        XCTAssertTrue(NodeMaintenanceSheet.npmCachePreview(cacheRoots: [root.path]).isEmpty)
+
+        let symlinkRoot = files.temporaryDirectory.appending(path: "CellarCachePreviewLink-\(UUID())")
+        try files.createSymbolicLink(at: symlinkRoot, withDestinationURL: root)
+        defer { try? files.removeItem(at: symlinkRoot) }
+        XCTAssertTrue(NodeMaintenanceSheet.npmCachePreview(cacheRoots: [symlinkRoot.path]).isEmpty)
+
+        let nestedMarker = tempDir.appending(path: "_lastverified")
+        try Data("nested\n".utf8).write(to: nestedMarker)
+        XCTAssertEqual(NodeMaintenanceSheet.npmCachePreview(cacheRoots: [root.path]).map(\.path), [cache.path])
+        try files.removeItem(at: nestedMarker)
+
         try Data(repeating: 2, count: 8192).write(to: cache.appending(path: "download"))
         let expectedBytes = try XCTUnwrap(CleanupDiskUsage.estimatedBytes(at: cache.path))
         XCTAssertGreaterThan(expectedBytes, 0)

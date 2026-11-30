@@ -457,11 +457,40 @@ struct NodeMaintenanceSheet: View {
     nonisolated static func npmCachePreview(cacheRoots: [String]) -> [CleanupTargetItem] {
         let paths = cacheRoots.compactMap { root -> String? in
             let cache = URL(filePath: root).appending(component: "_cacache", directoryHint: .isDirectory)
-            guard FileManager.default.fileExists(atPath: cache.path) else { return nil }
-            let values = try? cache.resourceValues(forKeys: [.directoryEntryCountKey])
-            return values?.directoryEntryCount == 0 ? nil : cache.path
+            return hasRemovableNpmCacheContent(at: cache) ? cache.path : nil
         }
         return CleanupDiskUsage.measure(paths: paths)
+    }
+
+    private nonisolated static func hasRemovableNpmCacheContent(at cache: URL) -> Bool {
+        guard let rootValues = try? cache.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]),
+              rootValues.isDirectory == true,
+              rootValues.isSymbolicLink != true else {
+            return false
+        }
+        var encounteredUnreadableEntry = false
+        guard let enumerator = FileManager.default.enumerator(
+            at: cache,
+            includingPropertiesForKeys: [.isDirectoryKey, .isSymbolicLinkKey],
+            errorHandler: { _, _ in
+                // Fail open to measurement so unreadable non-empty caches are not hidden silently.
+                encounteredUnreadableEntry = true
+                return false
+            }
+        ) else {
+            return true
+        }
+        for case let item as URL in enumerator {
+            let values = try? item.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+            let isRegularNonDirectory = values?.isSymbolicLink != true && values?.isDirectory != true
+            if enumerator.level == 1, item.lastPathComponent == "_lastverified", isRegularNonDirectory {
+                continue
+            }
+            if values?.isSymbolicLink == true || values?.isDirectory != true {
+                return true
+            }
+        }
+        return encounteredUnreadableEntry
     }
 
     private func execute(_ plan: NodeActionPlan) async {

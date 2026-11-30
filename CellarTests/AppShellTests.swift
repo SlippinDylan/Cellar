@@ -100,6 +100,9 @@ final class AppShellTests: XCTestCase {
         XCTAssertTrue(setupSheet.contains("if !isRunning, action == .homebrew, let outcome, !outcome.succeeded"))
         XCTAssertTrue(setupSheet.contains("Button(\"Homebrew Website\")"))
         XCTAssertTrue(setupSheet.contains("openURL(dashboard.officialHomebrewURL)"))
+        XCTAssertTrue(setupSheet.contains("Button(\"Cancel\", role: .cancel)"))
+        XCTAssertTrue(setupSheet.contains("Button(\"Retry\")"))
+        XCTAssertTrue(setupSheet.contains(".task(id: attemptID)"))
     }
 
     func testMenuNavigationLeavesAboutOnlyWhenOpeningSettings() {

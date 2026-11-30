@@ -24,7 +24,7 @@ struct EnvironmentSetupSheet: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
     @State private var isRunning = true
-    @State private var hasStarted = false
+    @State private var attemptID = UUID()
     @State private var outcome: EnvironmentSetupOutcome?
 
     private var installation: HomebrewInstallationState {
@@ -68,13 +68,25 @@ struct EnvironmentSetupSheet: View {
                     openURL(dashboard.officialHomebrewURL)
                 }
                 .buttonStyle(.glass)
-            }
-            Spacer()
-            if !isRunning {
-                Button("OK") { dismiss() }
-                    .buttonStyle(.glassProminent)
-                    .tint(.blue)
-                    .keyboardShortcut(.defaultAction)
+                Spacer()
+                Button("Cancel", role: .cancel) { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                Button("Retry") {
+                    self.outcome = nil
+                    isRunning = true
+                    attemptID = UUID()
+                }
+                .buttonStyle(.glassProminent)
+                .tint(.blue)
+                .keyboardShortcut(.defaultAction)
+            } else {
+                Spacer()
+                if !isRunning {
+                    Button("OK") { dismiss() }
+                        .buttonStyle(.glassProminent)
+                        .tint(.blue)
+                        .keyboardShortcut(.defaultAction)
+                }
             }
         }
         .interactiveDismissDisabled(isRunning)
@@ -83,9 +95,8 @@ struct EnvironmentSetupSheet: View {
             model.dismissHomebrewFeedback()
             model.endModalPresentation()
         }
-        .task {
-            guard !hasStarted else { return }
-            hasStarted = true
+        .task(id: attemptID) {
+            outcome = nil
             isRunning = true
             defer { isRunning = false }
             switch action {
@@ -101,7 +112,7 @@ struct EnvironmentSetupSheet: View {
             case .homebrew:
                 let installed = await dashboard.installHomebrewSilently(installation: installation)
                 if installed {
-                    await model.refresh()
+                    await model.ensureRefreshed()
                     dashboard.refreshShellProfileState()
                     if let version = model.homebrew?.version {
                         let normalized = HomeVersion.normalized(version)

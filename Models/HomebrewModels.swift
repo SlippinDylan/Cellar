@@ -171,10 +171,38 @@ struct HomebrewResidualPath: Identifiable, Sendable {
     var id: String { "\(artifactKind):\(path)" }
 }
 
+enum HomebrewCleanupCategory: String, Hashable, CaseIterable, Sendable {
+    case outdatedAndStale
+    case installedDownloads
+}
+
 struct HomebrewCleanupPlan: Identifiable, Sendable {
     let id: UUID
     let entries: [CaskRemovalEntry]
     let generatedAt: Date
+    let outdatedEntries: [CaskRemovalEntry]
+    let installedDownloadEntries: [CaskRemovalEntry]
+    let selectedCategories: Set<HomebrewCleanupCategory>
+
+    init(
+        id: UUID,
+        entries: [CaskRemovalEntry],
+        generatedAt: Date,
+        outdatedEntries: [CaskRemovalEntry]? = nil,
+        installedDownloadEntries: [CaskRemovalEntry] = [],
+        selectedCategories: Set<HomebrewCleanupCategory> = [.outdatedAndStale]
+    ) {
+        self.id = id
+        self.entries = entries
+        self.generatedAt = generatedAt
+        self.outdatedEntries = outdatedEntries ?? entries
+        self.installedDownloadEntries = installedDownloadEntries
+        self.selectedCategories = selectedCategories
+    }
+
+    var hasAnyCandidates: Bool {
+        !outdatedEntries.isEmpty || !installedDownloadEntries.isEmpty
+    }
 
     var items: [CleanupTargetItem] {
         entries.map { CleanupTargetItem(path: $0.path, estimatedBytes: $0.estimatedBytes) }
@@ -185,6 +213,42 @@ struct HomebrewCleanupPlan: Identifiable, Sendable {
         let sizes = items.compactMap(\.estimatedBytes)
         guard !sizes.isEmpty else { return nil }
         return sizes.reduce(0, +)
+    }
+
+    func entries(for category: HomebrewCleanupCategory) -> [CaskRemovalEntry] {
+        switch category {
+        case .outdatedAndStale: outdatedEntries
+        case .installedDownloads: installedDownloadEntries
+        }
+    }
+
+    func estimatedBytes(for category: HomebrewCleanupCategory) -> Int64? {
+        let sizes = entries(for: category).compactMap(\.estimatedBytes)
+        guard !sizes.isEmpty else { return nil }
+        return sizes.reduce(0, +)
+    }
+
+    func narrowed(to categories: Set<HomebrewCleanupCategory>) -> HomebrewCleanupPlan {
+        var seen = Set<String>()
+        var combined: [CaskRemovalEntry] = []
+        if categories.contains(.outdatedAndStale) {
+            for entry in outdatedEntries where seen.insert(entry.path).inserted {
+                combined.append(entry)
+            }
+        }
+        if categories.contains(.installedDownloads) {
+            for entry in installedDownloadEntries where seen.insert(entry.path).inserted {
+                combined.append(entry)
+            }
+        }
+        return HomebrewCleanupPlan(
+            id: id,
+            entries: combined,
+            generatedAt: generatedAt,
+            outdatedEntries: outdatedEntries,
+            installedDownloadEntries: installedDownloadEntries,
+            selectedCategories: categories
+        )
     }
 }
 

@@ -41,7 +41,24 @@ extension HomebrewClient {
             guard Date().timeIntervalSince(plan.generatedAt) <= 300 else {
                 throw HomebrewClientError.stateChanged
             }
-            let (current, dryRun, cache) = try await cleanupCandidates()
+            let current: [CaskRemovalEntry]
+            let dryRun: HomebrewCommandOutput
+            let cache: CaskRemovalVolume?
+            switch (plan.selectedCategories.contains(.outdatedAndStale), plan.selectedCategories.contains(.installedDownloads)) {
+            case (false, false):
+                throw HomebrewClientError.invalidPlan("Homebrew cleanup plan has no selected categories")
+            case (true, false):
+                (current, dryRun, cache) = try await cleanupCandidates(scrub: false)
+            case (true, true):
+                (current, dryRun, cache) = try await cleanupCandidates(scrub: true)
+            case (false, true):
+                let (outdatedEntries, _, _) = try await cleanupCandidates(scrub: false)
+                let (scrubEntries, scrubDryRun, scrubCache) = try await cleanupCandidates(scrub: true)
+                let outdatedPaths = Set(outdatedEntries.map(\.path))
+                current = scrubEntries.filter { !outdatedPaths.contains($0.path) }
+                dryRun = scrubDryRun
+                cache = scrubCache
+            }
             guard let cache, Set(current) == Set(plan.entries) else { throw HomebrewClientError.stateChanged }
 
             let removed = try Self.removeConfirmedCleanupEntries(current, cache: cache,

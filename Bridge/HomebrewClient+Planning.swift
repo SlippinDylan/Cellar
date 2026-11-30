@@ -464,15 +464,25 @@ extension HomebrewClient {
     }
 
     func planCleanup() async throws -> HomebrewCleanupPlan {
-        let (entries, _, _) = try await cleanupCandidates()
-        return HomebrewCleanupPlan(id: UUID(), entries: entries, generatedAt: Date())
+        let (outdatedEntries, _, _) = try await cleanupCandidates(scrub: false)
+        let (scrubEntries, _, _) = try await cleanupCandidates(scrub: true)
+        let outdatedPaths = Set(outdatedEntries.map(\.path))
+        let installedDownloadEntries = scrubEntries.filter { !outdatedPaths.contains($0.path) }
+        return HomebrewCleanupPlan(
+            id: UUID(),
+            entries: outdatedEntries,
+            generatedAt: Date(),
+            outdatedEntries: outdatedEntries,
+            installedDownloadEntries: installedDownloadEntries,
+            selectedCategories: [.outdatedAndStale]
+        )
     }
 
-    func cleanupCandidates() async throws -> ([CaskRemovalEntry], HomebrewCommandOutput, CaskRemovalVolume?) {
+    func cleanupCandidates(scrub: Bool = false) async throws -> ([CaskRemovalEntry], HomebrewCommandOutput, CaskRemovalVolume?) {
         try validateExecutable()
         let cache = try requiredLine(try await checkedRun(["--cache"]), label: "cache")
         guard CaskRemovalFileSystem.isNormalized(cache) else { throw HomebrewClientError.scanIncomplete }
-        let output = try await run(["cleanup", "-n"], environment: cleanupEnvironment)
+        let output = try await run(scrub ? ["cleanup", "-s", "-n"] : ["cleanup", "-n"], environment: cleanupEnvironment)
         guard !output.standardOutputWasTruncated, !output.standardErrorWasTruncated else {
             throw HomebrewClientError.outputTruncated(arguments: output.arguments)
         }

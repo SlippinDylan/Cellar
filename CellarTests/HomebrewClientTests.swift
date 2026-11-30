@@ -284,6 +284,36 @@ final class HomebrewClientTests: XCTestCase {
         XCTAssertEqual(try Data(contentsOf: moved.appending(path: "nested")), Data("cache".utf8))
     }
 
+    func testCleanupSplitsOutdatedAndInstalledDownloadCategoriesAndExecutesSelection() async throws {
+        let fixture = try FakeBrewFixture()
+        defer { fixture.remove() }
+        let cache = fixture.directoryURL.appending(path: "Library/Caches/Homebrew")
+        let downloads = cache.appending(path: "downloads")
+        try FileManager.default.createDirectory(at: downloads, withIntermediateDirectories: true)
+
+        let outdated = cache.appending(path: "stale-archive.tgz")
+        let installedDownload = downloads.appending(path: "installed.tar.gz")
+        try Data("stale".utf8).write(to: outdated)
+        try Data("installed-payload".utf8).write(to: installedDownload)
+
+        try fixture.setCleanupPaths([outdated])
+        try fixture.setCleanupScrubPaths([outdated, installedDownload])
+
+        let plan = try await fixture.client.planCleanup()
+        XCTAssertEqual(plan.outdatedEntries.map(\.path), [outdated.path])
+        XCTAssertEqual(plan.installedDownloadEntries.map(\.path), [installedDownload.path])
+        XCTAssertEqual(plan.selectedCategories, [.outdatedAndStale])
+        XCTAssertEqual(plan.entries.map(\.path), [outdated.path])
+
+        let downloadsOnly = plan.narrowed(to: [.installedDownloads])
+        XCTAssertEqual(downloadsOnly.entries.map(\.path), [installedDownload.path])
+        let result = try await fixture.client.executeCleanup(downloadsOnly)
+        XCTAssertEqual(result.removedCount, 1)
+        XCTAssertEqual(result.remainingCount, 0)
+        XCTAssertTrue(CaskRemovalFileSystem.exists(outdated.path))
+        XCTAssertFalse(CaskRemovalFileSystem.exists(installedDownload.path))
+    }
+
     @MainActor
     func testCleanupRecordsPartialCancellationWithoutRefreshing() async throws {
         let fixture = try FakeBrewFixture()
@@ -1496,6 +1526,13 @@ struct FakeBrewFixture {
           "--prefix") if [ -f "$state_dir/prefix-changed" ]; then printf '%s\n' /other; else printf '%s\n' /opt/homebrew; fi ;;
           "--repository") printf '%s\n' '/opt/homebrew' ;;
           "cleanup -n") /bin/cat "$state_dir/cleanup-preview" ;;
+          "cleanup -s -n")
+            if [ -f "$state_dir/cleanup-scrub-preview" ]; then
+              /bin/cat "$state_dir/cleanup-scrub-preview"
+            else
+              /bin/cat "$state_dir/cleanup-preview"
+            fi
+            ;;
           "--cache") printf '%s\n' "$state_dir/Library/Caches/Homebrew" ;;
           "--cache --cask acme/apps/sample") printf '%s\n' "$state_dir/Library/Caches/Homebrew/downloads/sample.dmg" ;;
           "--cellar") printf '%s\n' '/opt/homebrew/Cellar' ;;
@@ -1671,6 +1708,11 @@ struct FakeBrewFixture {
     func setCleanupPaths(_ paths: [URL]) throws {
         try paths.map { "Would remove: \($0.path) (1KB)" }.joined(separator: "\n")
             .write(to: directoryURL.appending(path: "cleanup-preview"), atomically: true, encoding: .utf8)
+    }
+
+    func setCleanupScrubPaths(_ paths: [URL]) throws {
+        try paths.map { "Would remove: \($0.path) (1KB)" }.joined(separator: "\n")
+            .write(to: directoryURL.appending(path: "cleanup-scrub-preview"), atomically: true, encoding: .utf8)
     }
 
     func remove() {

@@ -724,7 +724,12 @@ struct HomebrewCleanupSheet: View {
     @ObservedObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
     @State private var phase: Phase = .preparing
+    @State private var selectedCategories: Set<HomebrewCleanupCategory> = [.outdatedAndStale]
     @State private var activeTask: Task<Void, Never>?
+
+    private func displayedPlan(_ plan: HomebrewCleanupPlan) -> HomebrewCleanupPlan {
+        plan.narrowed(to: selectedCategories)
+    }
 
     var body: some View {
         MaintenanceModalFrame(
@@ -738,7 +743,7 @@ struct HomebrewCleanupSheet: View {
                 Text("Checking Homebrew Cache…")
                     .foregroundStyle(.secondary)
             case .ready:
-                Text("Remove downloaded Homebrew archives and outdated cached versions.")
+                Text("Choose which Homebrew caches to review and remove.")
                     .foregroundStyle(.secondary)
                     .lineLimit(2)
             case .executing:
@@ -761,12 +766,33 @@ struct HomebrewCleanupSheet: View {
             case .preparing:
                 MaintenanceLoadingState(title: "Checking Homebrew Cache…")
             case .ready(let plan):
-                CleanupScopePreview(
-                    items: plan.items,
-                    showSizes: true,
-                    emptyTitle: LocalizedStringResource("Nothing to Clean"),
-                    emptyDetail: LocalizedStringResource("No downloaded archives or outdated cached versions were found.")
-                )
+                if !plan.hasAnyCandidates {
+                    CleanupScopePreview(
+                        items: [],
+                        showSizes: true,
+                        emptyTitle: LocalizedStringResource("Nothing to Clean"),
+                        emptyDetail: LocalizedStringResource("No downloaded archives or outdated cached versions were found.")
+                    )
+                } else {
+                    let activePlan = displayedPlan(plan)
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(alignment: .leading, spacing: 8) {
+                            ForEach(HomebrewCleanupCategory.allCases, id: \.self) { category in
+                                cleanupCategoryRow(category, in: plan)
+                            }
+                        }
+                        CleanupScopePreview(
+                            items: activePlan.items,
+                            showSizes: true,
+                            emptyTitle: selectedCategories.isEmpty
+                                ? LocalizedStringResource("No Categories Selected")
+                                : LocalizedStringResource("Nothing in Selected Categories"),
+                            emptyDetail: selectedCategories.isEmpty
+                                ? LocalizedStringResource("Select at least one cache category above to review and clean.")
+                                : LocalizedStringResource("No cached files were found in the selected categories.")
+                        )
+                    }
+                }
             case .executing:
                 MaintenanceLoadingState(title: "Cleaning Homebrew Cache…")
             case .completed(let result):
@@ -812,7 +838,8 @@ struct HomebrewCleanupSheet: View {
                     .tint(.red)
                     .disabled(true)
             case .ready(let plan):
-                if !plan.canExecute {
+                let activePlan = displayedPlan(plan)
+                if !plan.hasAnyCandidates {
                     Button("OK") { dismiss() }
                         .buttonStyle(.glassProminent)
                         .tint(.blue)
@@ -821,13 +848,15 @@ struct HomebrewCleanupSheet: View {
                     Button("Cancel", role: .cancel) { dismiss() }
                         .keyboardShortcut(.cancelAction)
                     Button("Remove", role: .destructive) {
-                        guard case .ready(let confirmed) = phase else { return }
+                        guard case .ready(let currentPlan) = phase else { return }
+                        let confirmed = displayedPlan(currentPlan)
+                        guard confirmed.canExecute else { return }
                         phase = .executing
                         activeTask = Task { await execute(confirmed) }
                     }
                     .buttonStyle(.glassProminent)
                     .tint(.red)
-                    .disabled(model.isBusy)
+                    .disabled(model.isBusy || !activePlan.canExecute)
                 }
             case .completed, .failed:
                 Button("OK") { dismiss() }
@@ -857,12 +886,71 @@ struct HomebrewCleanupSheet: View {
         do {
             let plan = try await model.planHomebrewCleanup()
             guard !Task.isCancelled else { return }
+            selectedCategories = plan.outdatedEntries.isEmpty ? [] : [.outdatedAndStale]
             phase = .ready(plan)
         } catch is CancellationError {
             return
         } catch {
             guard !Task.isCancelled else { return }
             phase = .failed(String(localized: ActivityItemReason(error: error).message))
+        }
+    }
+
+    @ViewBuilder
+    private func cleanupCategoryRow(_ category: HomebrewCleanupCategory, in plan: HomebrewCleanupPlan) -> some View {
+        let count = plan.entries(for: category).count
+        let bytes = plan.estimatedBytes(for: category)
+        let isSelected = Binding(
+            get: { selectedCategories.contains(category) },
+            set: { selected in
+                if selected { selectedCategories.insert(category) }
+                else { selectedCategories.remove(category) }
+            }
+        )
+        Toggle(isOn: isSelected) {
+            HStack(alignment: .firstTextBaseline, spacing: 12) {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(cleanupCategoryTitle(category))
+                        .font(.callout.weight(.medium))
+                    Text(cleanupCategoryDetail(category))
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                Spacer(minLength: 0)
+                VStack(alignment: .trailing, spacing: 2) {
+                    Text("\(count) Items")
+                        .font(.caption.monospacedDigit())
+                        .foregroundStyle(.secondary)
+                    if let bytes {
+                        Text(verbatim: ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file))
+                            .font(.caption.monospacedDigit())
+                            .foregroundStyle(.secondary)
+                    }
+                }
+                .fixedSize()
+            }
+            .contentShape(Rectangle())
+        }
+        .toggleStyle(.checkbox)
+        .disabled(count == 0)
+    }
+
+    private func cleanupCategoryTitle(_ category: HomebrewCleanupCategory) -> LocalizedStringResource {
+        switch category {
+        case .outdatedAndStale:
+            LocalizedStringResource("Outdated & Stale Archives")
+        case .installedDownloads:
+            LocalizedStringResource("Installed Package Downloads")
+        }
+    }
+
+    private func cleanupCategoryDetail(_ category: HomebrewCleanupCategory) -> LocalizedStringResource {
+        switch category {
+        case .outdatedAndStale:
+            LocalizedStringResource("Old installers from upgrades, incomplete downloads, and long-unused caches.")
+        case .installedDownloads:
+            LocalizedStringResource("Original installers kept after installation. Safe to remove; reinstalling will re-download them.")
         }
     }
 

@@ -4,6 +4,22 @@ All notable user-facing changes to Cellar are documented in this file.
 
 ## [Unreleased]
 
+## [0.1.0-beta.5] - 2026-11-30
+
+### Added
+
+- Added selectable Homebrew cache cleanup categories (`Outdated & Stale Archives` and `Current & Recent Package Downloads`) with live item counts, size estimates, and scope preview.
+
+### Improved
+
+- Aligned Cask uninstall footer warnings inline with the action buttons and hid them once uninstallation completes.
+- Added `Cancel` and `Retry` actions alongside the official Homebrew website link when Homebrew setup fails.
+
+### Fixed
+
+- Verified global package uninstalls under npm 11 when `dependencies` is omitted from `npm ls -g --json`, while still detecting broken global `bin` symlink residues.
+- Coordinated pre- and post-installation refreshes around Homebrew Node installation and guarded `AppModel.refresh()` synchronously against concurrent re-entrancy.
+
 ## [0.1.0-beta.4] - 2026-11-30
 
 ### Added
